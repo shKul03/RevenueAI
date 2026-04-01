@@ -45,44 +45,47 @@ def build_payer_profiles(historical: pd.DataFrame) -> pd.DataFrame:
     """
     Groups historical data by account_name and computes per-payer risk metrics.
     Returns one row per payer with score and label.
+    Relies on 'derived_status' column added by derive_status().
     """
+    # Apply derived status before grouping
+    historical = historical.copy()
+    historical["derived_status"] = historical.apply(derive_status, axis=1)
+
     grp = historical.groupby("account_name")
 
     profiles = pd.DataFrame()
-    profiles["total_invoices"]   = grp["invoice_id"].count()
-    profiles["total_invoiced"]   = grp["invoice_amount"].sum()
-    profiles["total_collected"]  = grp["amount_paid"].sum()
-    profiles["writeoff_count"]   = grp["final_status"].apply(
-        lambda s: (s.str.strip().str.lower() == "write-off").sum()
+    profiles["total_invoices"]  = grp["invoice_id"].count()
+    profiles["total_invoiced"]  = grp["invoice_amount"].sum()
+    profiles["total_collected"] = grp["amount_paid"].sum()
+    profiles["writeoff_count"]  = grp["derived_status"].apply(
+        lambda s: (s == "write-off").sum()
     )
-    profiles["partial_count"]    = grp["payment_status"].apply(
-        lambda s: (s.str.strip().str.lower() == "partially paid").sum()
+    profiles["partial_count"]   = grp["derived_status"].apply(
+        lambda s: (s == "partially_paid").sum()
     )
-    profiles["avg_days_late"]    = grp["days_late"].mean().fillna(0).clip(lower=0)
+    profiles["avg_days_late"]   = grp["days_late"].mean().fillna(0).clip(lower=0)
 
-    # Derived rates
-    profiles["writeoff_rate"]    = profiles["writeoff_count"] / profiles["total_invoices"]
-    profiles["partial_rate"]     = profiles["partial_count"]  / profiles["total_invoices"]
-    profiles["recovery_rate"]    = (
+    # Derived rates — rest is unchanged
+    profiles["writeoff_rate"]     = profiles["writeoff_count"] / profiles["total_invoices"]
+    profiles["partial_rate"]      = profiles["partial_count"]  / profiles["total_invoices"]
+    profiles["recovery_rate"]     = (
         profiles["total_collected"] / profiles["total_invoiced"].replace(0, np.nan)
     ).fillna(0)
     profiles["low_recovery_rate"] = 1 - profiles["recovery_rate"]
 
-    # Normalise avg_days_late to 0-1 (cap at 90 days)
-    profiles["days_late_norm"]   = (profiles["avg_days_late"] / 90).clip(upper=1)
+    profiles["days_late_norm"]    = (profiles["avg_days_late"] / 90).clip(upper=1)
 
-    # Composite risk score 0-100
     profiles["risk_score"] = (
-        profiles["writeoff_rate"]    * WEIGHTS["writeoff_rate"]   +
-        profiles["partial_rate"]     * WEIGHTS["partial_rate"]    +
-        profiles["days_late_norm"]   * WEIGHTS["avg_days_late"]   +
-        profiles["low_recovery_rate"]* WEIGHTS["low_recovery_rate"]
+        profiles["writeoff_rate"]     * WEIGHTS["writeoff_rate"]    +
+        profiles["partial_rate"]      * WEIGHTS["partial_rate"]     +
+        profiles["days_late_norm"]    * WEIGHTS["avg_days_late"]    +
+        profiles["low_recovery_rate"] * WEIGHTS["low_recovery_rate"]
     ).clip(0, 100).round(1)
 
-    profiles["risk_label"] = profiles["risk_score"].apply(_label)
-    profiles["defaulter_flag"] = profiles["risk_score"] >= 50   # Boolean for queue logic
+    profiles["risk_label"]     = profiles["risk_score"].apply(_label)
+    profiles["defaulter_flag"] = profiles["risk_score"] >= 50
 
-    return profiles.reset_index().rename(columns={"account_name": "account_name"})
+    return profiles.reset_index()
 
 
 def _label(score: float) -> str:
