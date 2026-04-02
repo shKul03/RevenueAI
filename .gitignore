@@ -1,3 +1,5 @@
 venv/
 .idea/
 __pycache__/
+POC_Sample_Data.xlsx
+~$POC_Sample_Data.xlsx

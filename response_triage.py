@@ -1,0 +1,226 @@
+"""
+Tasks 2.2 & 2.3 – Response Classification, Triaging & Auto-Reminder Scheduling
+
+2.2: Classifies payer responses into:
+     - Payment Commitment → pause reminders
+     - Disputed Issue     → create task
+     - No Response        → escalate, update defaulter flag
+
+2.3: Schedules next reminder action based on aging and response history.
+"""
+
+import json
+import requests
+import pandas as pd
+from datetime import date, timedelta
+from enum import Enum
+
+CLAUDE_API_URL = "https://api.anthropic.com/v1/messages"
+MODEL          = "claude-sonnet-4-20250514"
+
+
+# ── Response categories ───────────────────────────────────────────────────────
+class ResponseCategory(str, Enum):
+    PAYMENT_COMMITMENT = "Payment Commitment"
+    DISPUTED_ISSUE     = "Disputed Issue"
+    NO_RESPONSE        = "No Response"
+    PARTIAL_OFFER      = "Partial Payment Offer"
+    UNKNOWN            = "Unknown"
+
+
+# ── 2.2 Response Classification ───────────────────────────────────────────────
+CLASSIFICATION_SYSTEM = """You are a revenue collection triage AI for a hospital.
+Classify the payer's response into exactly one of these categories:
+- Payment Commitment: they confirm they will pay (full or timeline given)
+- Partial Payment Offer: they offer a partial payment or installment
+- Disputed Issue: they raise a problem (missing documents, billing error, claim rejection)
+- No Response: the message is empty, automated, or clearly non-committal
+- Unknown: genuinely ambiguous
+
+Respond ONLY with a JSON object:
+{
+  "category": "<one of the 5 above>",
+  "confidence": <0.0-1.0>,
+  "summary": "<one sentence explaining the classification>",
+  "action_required": "<what the finance team should do next>"
+}"""
+
+
+def classify_response(invoice_id: str, payer_response: str) -> dict:
+    """
+    Classifies a payer's response text and returns triage result.
+    """
+    if not payer_response or payer_response.strip() == "":
+        return {
+            "category":        ResponseCategory.NO_RESPONSE,
+            "confidence":      1.0,
+            "summary":         "No response received.",
+            "action_required": "Escalate. Update defaulter flag. Schedule field visit if 50+ days.",
+        }
+
+    payload = {
+        "model":      MODEL,
+        "max_tokens": 300,
+        "system":     CLASSIFICATION_SYSTEM,
+        "messages":   [{
+            "role":    "user",
+            "content": f"Invoice: {invoice_id}\nPayer response: \"{payer_response}\""
+        }],
+    }
+
+    response = requests.post(CLAUDE_API_URL, json=payload)
+    response.raise_for_status()
+    raw = response.json()["content"][0]["text"].strip()
+
+    try:
+        raw_clean = raw.replace("```json", "").replace("```", "").strip()
+        result = json.loads(raw_clean)
+        result["category"] = ResponseCategory(result.get("category", "Unknown"))
+        return result
+    except Exception:
+        return {
+            "category":        ResponseCategory.UNKNOWN,
+            "confidence":      0.5,
+            "summary":         raw,
+            "action_required": "Manual review required.",
+        }
+
+
+# ── Triage actions ────────────────────────────────────────────────────────────
+def triage_action(classification: dict, aging_days: int) -> dict:
+    """
+    Maps classification to concrete workflow actions.
+    """
+    cat = classification["category"]
+
+    if cat == ResponseCategory.PAYMENT_COMMITMENT:
+        return {
+            "reminder_status": "Paused",
+            "next_action":     "Monitor. Resume if payment not received in 3 days.",
+            "create_task":     False,
+            "escalate":        False,
+        }
+    elif cat == ResponseCategory.PARTIAL_OFFER:
+        return {
+            "reminder_status": "Paused",
+            "next_action":     "Create task to review partial payment offer with finance head.",
+            "create_task":     True,
+            "task_type":       "Partial Payment Review",
+            "escalate":        False,
+        }
+    elif cat == ResponseCategory.DISPUTED_ISSUE:
+        return {
+            "reminder_status": "Paused",
+            "next_action":     "Create task to resolve dispute (documents/billing). Resume after closure.",
+            "create_task":     True,
+            "task_type":       "Dispute Resolution",
+            "escalate":        False,
+        }
+    elif cat == ResponseCategory.NO_RESPONSE:
+        return {
+            "reminder_status": "Escalated",
+            "next_action":     "Escalate defaulter flag. " + (
+                "Assign field visit." if aging_days >= 50
+                else "Send next channel reminder."
+            ),
+            "create_task":     aging_days >= 50,
+            "task_type":       "Field Visit" if aging_days >= 50 else None,
+            "escalate":        True,
+        }
+    else:
+        return {
+            "reminder_status": "Manual Review",
+            "next_action":     "Assign to senior team member for manual review.",
+            "create_task":     True,
+            "task_type":       "Manual Review",
+            "escalate":        False,
+        }
+
+
+# ── 2.3 Auto-Reminder Scheduling ─────────────────────────────────────────────
+REMINDER_SCHEDULE = [
+    # (min_aging, channel,              wait_days_before_next)
+    (0,           "SMS",                10),
+    (30,          "Email + SMS",        10),
+    (40,          "WhatsApp + Call",    10),
+    (50,          "Field Visit + Call", 14),
+]
+
+
+def schedule_next_reminder(aging_days: int,
+                            reminders_sent: int,
+                            last_reminder_date: date | None,
+                            reminder_paused: bool = False) -> dict:
+    """
+    Determines whether a reminder should be sent today and on which channel.
+    """
+    if reminder_paused:
+        return {"send_today": False, "reason": "Reminders paused (payment commitment or dispute open)."}
+
+    # Pick current channel tier
+    channel = "SMS"
+    wait_days = 10
+    for min_age, ch, wait in reversed(REMINDER_SCHEDULE):
+        if aging_days >= min_age:
+            channel = ch
+            wait_days = wait
+            break
+
+    today = date.today()
+    if last_reminder_date is None:
+        send_today = True
+        reason     = "First reminder."
+    elif (today - last_reminder_date).days >= wait_days:
+        send_today = True
+        reason     = f"Waiting period of {wait_days} days elapsed."
+    else:
+        send_today = False
+        days_left  = wait_days - (today - last_reminder_date).days
+        reason     = f"Next reminder due in {days_left} day(s)."
+
+    next_date = today if send_today else last_reminder_date + timedelta(days=wait_days)
+
+    return {
+        "send_today":          send_today,
+        "channel":             channel,
+        "next_scheduled_date": next_date.isoformat(),
+        "reason":              reason,
+        "reminders_sent_so_far": reminders_sent,
+    }
+
+
+# ── Quick demo ────────────────────────────────────────────────────────────────
+if __name__ == "__main__":
+    # --- Response classification examples ---
+    test_responses = [
+        ("FB2026-1001", "We will transfer the payment by end of this week."),
+        ("FB2026-1005", "Your claim is missing the discharge summary, please resubmit."),
+        ("FB2026-1010", ""),   # No response
+        ("FB2026-1015", "We can pay 50% now and the rest next month."),
+    ]
+
+    print("=== RESPONSE CLASSIFICATION ===\n")
+    for inv_id, response in test_responses:
+        print(f"Invoice: {inv_id}")
+        print(f"Response: '{response or '<empty>'}'")
+        classification = classify_response(inv_id, response)
+        action         = triage_action(classification, aging_days=45)
+        print(f"Category:   {classification['category']}")
+        print(f"Summary:    {classification['summary']}")
+        print(f"Triage:     {action['next_action']}")
+        print(f"Task?       {'Yes – ' + action.get('task_type','') if action['create_task'] else 'No'}")
+        print()
+
+    # --- Scheduling examples ---
+    print("=== REMINDER SCHEDULING ===\n")
+    scenarios = [
+        (15,  0, None,                                          False),
+        (35,  1, date.today() - timedelta(days=8),             False),
+        (48,  2, date.today() - timedelta(days=11),            False),
+        (55,  3, date.today() - timedelta(days=5),             True),   # paused
+    ]
+    for aging, sent, last, paused in scenarios:
+        sched = schedule_next_reminder(aging, sent, last, paused)
+        print(f"Aging: {aging}d | Reminders sent: {sent} | Paused: {paused}")
+        print(f"  → Send today? {sched['send_today']} | Channel: {sched['channel']}")
+        print(f"  → {sched['reason']}\n")

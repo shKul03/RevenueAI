@@ -1,0 +1,107 @@
+"""
+Task 2.1 – AI Message Generation
+Calls Claude API to generate contextual, polite reminder messages
+for each invoice in the priority queue.
+"""
+
+import json
+import requests
+import pandas as pd
+
+CLAUDE_API_URL = "https://api.anthropic.com/v1/messages"
+MODEL          = "claude-sonnet-4-20250514"
+
+SYSTEM_PROMPT = """You are a professional revenue collection assistant for Apex Care Multispeciality Hospital.
+Your job is to draft polite, empathetic, and firm payment reminder messages.
+Always include: the invoice amount, days overdue, any applicable incentive or penalty, and a clear call to action.
+Keep the tone professional yet understanding. Never be rude or threatening.
+Respond ONLY with the message text – no subject line, no preamble."""
+
+
+def generate_reminder_message(row: pd.Series, channel: str = "email") -> str:
+    """
+    Generates a reminder message for a single invoice row.
+    channel: 'email' | 'sms' | 'whatsapp'
+    """
+    channel_instructions = {
+        "email":    "Write a formal email body (3-4 short paragraphs).",
+        "sms":      "Write a concise SMS under 160 characters.",
+        "whatsapp": "Write a friendly WhatsApp message with emojis, under 300 characters.",
+    }
+
+    user_prompt = f"""
+Generate a {channel} payment reminder with these details:
+- Hospital: Apex Care Multispeciality
+- Payer / Account: {row['account_name']} ({row['payer_category']})
+- Invoice Number: {row['invoice_id']}
+- Invoice Amount: ₹{row['invoice_amount']:,.0f}
+- Outstanding: ₹{row['outstanding']:,.0f}
+- Days Overdue: {int(row['aging_days'])} days
+- Financial Note: {row['financial_note']}
+- Risk Profile: {row['risk_label']}
+
+{channel_instructions.get(channel, channel_instructions['email'])}
+"""
+
+    payload = {
+        "model":      MODEL,
+        "max_tokens": 500,
+        "system":     SYSTEM_PROMPT,
+        "messages":   [{"role": "user", "content": user_prompt}],
+    }
+
+    response = requests.post(CLAUDE_API_URL, json=payload)
+    response.raise_for_status()
+    data = response.json()
+    return data["content"][0]["text"].strip()
+
+
+def generate_messages_for_queue(queue: pd.DataFrame,
+                                 top_n: int = 5) -> pd.DataFrame:
+    """
+    Generates messages for the top N entries in the queue.
+    Adds 'ai_message' and 'channel_used' columns.
+    """
+    results = []
+    for _, row in queue.head(top_n).iterrows():
+        channel = _pick_channel(row["aging_days"])
+        try:
+            message = generate_reminder_message(row, channel)
+        except Exception as e:
+            message = f"[Error generating message: {e}]"
+        results.append({
+            "invoice_id":    row["invoice_id"],
+            "account_name":  row["account_name"],
+            "channel_used":  channel,
+            "ai_message":    message,
+        })
+    return pd.DataFrame(results)
+
+
+def _pick_channel(aging_days: int) -> str:
+    if aging_days >= 50: return "email"       # Formal for escalations
+    if aging_days >= 40: return "whatsapp"
+    if aging_days >= 30: return "sms"
+    return "sms"
+
+
+if __name__ == "__main__":
+    from data_ingestor import load_data
+    from defaulter_scoring import build_payer_profiles, enrich_current_with_risk
+    from penalty_incentive import apply_financials
+    from queue_prioritiser import build_priority_queue
+
+    current, historical = load_data("POC_Sample_Data.xlsx")
+    profiles = build_payer_profiles(historical)
+    enriched = enrich_current_with_risk(current, profiles)
+    with_fin = apply_financials(enriched)
+    queue    = build_priority_queue(with_fin)
+
+    print("Generating AI messages for top 3 queue entries...\n")
+    messages = generate_messages_for_queue(queue, top_n=3)
+
+    for _, msg in messages.iterrows():
+        print(f"{'='*60}")
+        print(f"Invoice: {msg['invoice_id']} | Account: {msg['account_name']}")
+        print(f"Channel: {msg['channel_used'].upper()}")
+        print(f"\nMessage:\n{msg['ai_message']}\n")
