@@ -14,9 +14,10 @@ import requests
 import pandas as pd
 from datetime import date, timedelta
 from enum import Enum
+from config import MODEL, OLLAMA_URL
 
-CLAUDE_API_URL = "https://api.anthropic.com/v1/messages"
-MODEL          = "claude-sonnet-4-20250514"
+# OLLAMA_URL = "http://localhost:11434/api/chat"
+# MODEL      = "llama3.2"
 
 
 # ── Response categories ───────────────────────────────────────────────────────
@@ -59,18 +60,25 @@ def classify_response(invoice_id: str, payer_response: str) -> dict:
         }
 
     payload = {
-        "model":      MODEL,
-        "max_tokens": 300,
-        "system":     CLASSIFICATION_SYSTEM,
-        "messages":   [{
-            "role":    "user",
-            "content": f"Invoice: {invoice_id}\nPayer response: \"{payer_response}\""
-        }],
+        "model":    MODEL,
+        "stream":   False,
+        "messages": [
+            {"role": "system", "content": CLASSIFICATION_SYSTEM},
+            {
+                "role": "user",
+                "content": f"Invoice: {invoice_id}\nPayer response: \"{payer_response}\""
+            }],
     }
 
-    response = requests.post(CLAUDE_API_URL, json=payload)
+    # Changed from Claude API to Ollama chat API; prompts/business logic stay the same.
+    response = requests.post(
+        OLLAMA_URL,
+        json=payload,
+        headers={"content-type": "application/json"},
+        timeout=60,
+    )
     response.raise_for_status()
-    raw = response.json()["content"][0]["text"].strip()
+    raw = response.json()["message"]["content"].strip()
 
     try:
         raw_clean = raw.replace("```json", "").replace("```", "").strip()
@@ -155,7 +163,12 @@ def schedule_next_reminder(aging_days: int,
     Determines whether a reminder should be sent today and on which channel.
     """
     if reminder_paused:
-        return {"send_today": False, "reason": "Reminders paused (payment commitment or dispute open)."}
+        return {
+            "send_today": False,
+            "channel": "N/A",
+            "next_scheduled_date": "N/A",
+            "reason": "Reminders paused (payment commitment or dispute open)."
+        }
 
     # Pick current channel tier
     channel = "SMS"

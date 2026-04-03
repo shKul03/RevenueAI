@@ -2,6 +2,11 @@
 Task 1.2 – Historical Pattern Analysis & Defaulter Scoring
 Analyses historical data per Account_Name and produces a risk profile
 with a numeric score and a human-readable label.
+
+Change log:
+  - avg_days_late now treats write-offs as 90 days late (previously NaN → 0,
+    which zeroed out the 25-point days_late component for pure write-off payers)
+  - __main__ block updated to use data_ingestor (SQLite-backed)
 """
 
 import pandas as pd
@@ -17,39 +22,19 @@ WEIGHTS = {
 }
 
 RISK_LABELS = [
-    (75, "High Default Risk"),
-    (50, "Chronic Delayer"),
-    (25, "Partial Payer"),
-    ( 0, "Low Risk"),
+    (75, "🔴 High Default Risk"),
+    (50, "🟠 Chronic Delayer"),
+    (25, "🟡 Partial Payer"),
+    ( 0, "🟢 Low Risk"),
 ]
 
-def derive_status(row):
-    paid = row["amount_paid"]
-    invoiced = row["invoice_amount"]
-    pay_date = row["payment_date"]
-    due_date = row["due_date"]
-    days_since_due = (pd.Timestamp.today() - due_date).days
-
-    if pd.isna(pay_date) and paid == 0 and days_since_due > 180:
-        return "write-off"
-    elif paid == 0 or pd.isna(pay_date):
-        return "unpaid"
-    elif paid < invoiced:
-        return "partially_paid"
-    elif pay_date <= due_date:
-        return "paid_on_time"
-    else:
-        return "delayed_paid"
 
 def build_payer_profiles(historical: pd.DataFrame) -> pd.DataFrame:
     """
     Groups historical data by account_name and computes per-payer risk metrics.
     Returns one row per payer with score and label.
-    Relies on 'derived_status' column added by derive_status().
     """
-    # Apply derived status before grouping
     historical = historical.copy()
-    historical["derived_status"] = historical.apply(derive_status, axis=1)
 
     grp = historical.groupby("account_name")
 
@@ -57,15 +42,25 @@ def build_payer_profiles(historical: pd.DataFrame) -> pd.DataFrame:
     profiles["total_invoices"]  = grp["invoice_id"].count()
     profiles["total_invoiced"]  = grp["invoice_amount"].sum()
     profiles["total_collected"] = grp["amount_paid"].sum()
-    profiles["writeoff_count"]  = grp["derived_status"].apply(
-        lambda s: (s == "write-off").sum()
+    profiles["writeoff_count"]  = grp["final_status"].apply(
+        lambda s: (s.str.strip().str.lower() == "write-off").sum()
     )
-    profiles["partial_count"]   = grp["derived_status"].apply(
-        lambda s: (s == "partially_paid").sum()
+    profiles["partial_count"]   = grp["payment_status"].apply(
+        lambda s: (s.str.strip().str.lower() == "partially paid").sum()
     )
-    profiles["avg_days_late"]   = grp["days_late"].mean().fillna(0).clip(lower=0)
 
-    # Derived rates — rest is unchanged
+    # Write-offs have no payment_date so days_late = NaN.
+    # Treat them as 90 days late (max penalty) so they contribute to the score
+    # instead of silently zeroing out the 25-point avg_days_late component.
+    def _effective_days_late(group):
+        wo_mask       = group["final_status"].str.strip().str.lower() == "write-off"
+        days          = group["days_late"].copy()
+        days[wo_mask] = 90
+        return days.mean()
+
+    profiles["avg_days_late"] = grp.apply(_effective_days_late).clip(lower=0)
+
+    # Derived rates
     profiles["writeoff_rate"]     = profiles["writeoff_count"] / profiles["total_invoices"]
     profiles["partial_rate"]      = profiles["partial_count"]  / profiles["total_invoices"]
     profiles["recovery_rate"]     = (
@@ -73,8 +68,10 @@ def build_payer_profiles(historical: pd.DataFrame) -> pd.DataFrame:
     ).fillna(0)
     profiles["low_recovery_rate"] = 1 - profiles["recovery_rate"]
 
-    profiles["days_late_norm"]    = (profiles["avg_days_late"] / 90).clip(upper=1)
+    # Normalise avg_days_late to 0-1 (cap at 90 days)
+    profiles["days_late_norm"] = (profiles["avg_days_late"] / 90).clip(upper=1)
 
+    # Composite risk score 0-100
     profiles["risk_score"] = (
         profiles["writeoff_rate"]     * WEIGHTS["writeoff_rate"]    +
         profiles["partial_rate"]      * WEIGHTS["partial_rate"]     +
@@ -92,7 +89,7 @@ def _label(score: float) -> str:
     for threshold, label in RISK_LABELS:
         if score >= threshold:
             return label
-    return "Low Risk"
+    return "🟢 Low Risk"
 
 
 def enrich_current_with_risk(current: pd.DataFrame,
@@ -107,15 +104,19 @@ def enrich_current_with_risk(current: pd.DataFrame,
         on="account_name",
         how="left"
     )
-    enriched["risk_score"]    = enriched["risk_score"].fillna(0)
-    enriched["risk_label"]    = enriched["risk_label"].fillna("Low Risk (No History)")
-    enriched["defaulter_flag"]= enriched["defaulter_flag"].fillna(False)
+    enriched["risk_score"]     = enriched["risk_score"].fillna(0)
+    enriched["risk_label"]     = enriched["risk_label"].fillna("🟢 Low Risk (No History)")
+    enriched["defaulter_flag"] = (
+        enriched["defaulter_flag"]
+        .fillna(False)
+        .infer_objects(copy=False)
+    )
     return enriched
 
 
 if __name__ == "__main__":
     from data_ingestor import load_data
-    current, historical = load_data("POC_Sample_Data.xlsx")
+    current, historical = load_data()
 
     profiles = build_payer_profiles(historical)
     print("=== PAYER RISK PROFILES ===")

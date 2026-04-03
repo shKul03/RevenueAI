@@ -7,9 +7,10 @@ for each invoice in the priority queue.
 import json
 import requests
 import pandas as pd
+from config import OLLAMA_URL, MODEL
 
-CLAUDE_API_URL = "https://api.anthropic.com/v1/messages"
-MODEL          = "claude-sonnet-4-20250514"
+# OLLAMA_URL = "http://localhost:11434/api/chat"
+# MODEL      = "llama3.2"
 
 SYSTEM_PROMPT = """You are a professional revenue collection assistant for Apex Care Multispeciality Hospital.
 Your job is to draft polite, empathetic, and firm payment reminder messages.
@@ -44,16 +45,23 @@ Generate a {channel} payment reminder with these details:
 """
 
     payload = {
-        "model":      MODEL,
-        "max_tokens": 500,
-        "system":     SYSTEM_PROMPT,
-        "messages":   [{"role": "user", "content": user_prompt}],
+        "model":    MODEL,
+        "stream":   False,
+        "messages": [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": user_prompt}],
     }
 
-    response = requests.post(CLAUDE_API_URL, json=payload)
+    # Changed from Claude API to Ollama chat API; prompts/business logic stay the same.
+    response = requests.post(
+        OLLAMA_URL,
+        json=payload,
+        headers={"content-type": "application/json"},
+        timeout=60,
+    )
     response.raise_for_status()
     data = response.json()
-    return data["content"][0]["text"].strip()
+    return data["message"]["content"].strip()
 
 
 def generate_messages_for_queue(queue: pd.DataFrame,
