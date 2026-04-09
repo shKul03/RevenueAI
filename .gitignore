@@ -3,3 +3,6 @@ venv/
 __pycache__/
 POC_Sample_Data.xlsx
 ~$POC_Sample_Data.xlsx
+.env
+.uvicorn_api.log
+.uvicorn_api.pid

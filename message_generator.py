@@ -24,9 +24,38 @@ def generate_reminder_message(row: pd.Series, channel: str = "email") -> str:
     Generates a reminder message for a single invoice row.
     channel: 'email' | 'sms' | 'whatsapp'
     """
+    print(f"Generating {channel} message for invoice {row['invoice_id']} (Account: {row['account_name']}, Days Overdue: {row['aging_days']})")
     channel_instructions = {
         "email":    "Write a formal email body (3-4 short paragraphs).",
-        "sms":      "Write a concise SMS under 160 characters.",
+        "sms":      """Write a concise SMS under 60 characters. Your goal is to produce messages that are:
+                        - Deliverable via SMS
+                        - Compliant with Indian telecom (TRAI/DLT) and WhatsApp Business policies
+                        - Non-spammy and non-triggering for fraud filters
+                        - Professional, neutral, and polite
+
+                    ---
+
+                    ## ⚠️ HARD RULES (must follow)
+
+                    1. No spam / promotional tone
+                    - Do NOT use: "limited offer", "buy now", "urgent deal", "click immediately", "act fast"
+                    - Do NOT exaggerate urgency or threaten penalties aggressively
+
+                    2. No phishing / scam-like language
+                    - Do NOT mention: "account suspended", "legal action", "police case", "final warning"
+                    - Do NOT impersonate banks or government bodies
+
+                    3. Keep tone neutral and professional
+                    - Polite reminder only
+                    - No emotional manipulation or fear tactics
+
+                    4. No risky links
+                    - If a link is included, it must be a clean HTTPS domain (no shortened URLs like bit.ly)
+
+                    5. Must be suitable for India telecom filters
+                    - Avoid ALL CAPS
+                    - Avoid excessive punctuation (!!!)
+                    - Avoid repetitive wording""",
         "whatsapp": "Write a friendly WhatsApp message with emojis, under 300 characters.",
     }
 
