@@ -25,6 +25,9 @@ def generate_reminder_message(row: pd.Series, channel: str = "email") -> str:
     channel: 'email' | 'sms' | 'whatsapp'
     """
     print(f"Generating {channel} message for invoice {row['invoice_id']} (Account: {row['account_name']}, Days Overdue: {row['aging_days']})")
+    reminder_style = str(row.get("reminder_style", "personalized"))
+    strategy_name = str(row.get("reminder_strategy", "Personalized Outreach"))
+    next_action = str(row.get("next_action", "Collect payment confirmation"))
     channel_instructions = {
         "email":    "Write a formal email body (3-4 short paragraphs).",
         "sms":      """Write a concise SMS under 60 characters. Your goal is to produce messages that are:
@@ -59,6 +62,20 @@ def generate_reminder_message(row: pd.Series, channel: str = "email") -> str:
         "whatsapp": "Write a friendly WhatsApp message with emojis, under 300 characters.",
     }
 
+    style_instructions = {
+        "bulk-generic": (
+            "Keep the message reusable for low-value bulk reminders. Mention only essential invoice and payment facts, "
+            "and avoid deep personalization."
+        ),
+        "personalized": (
+            "Personalize the reminder to the payer relationship, overdue period, and current account context."
+        ),
+        "executive-playbook": (
+            "Use an executive collections tone suitable for a high-value account. Acknowledge that finance leadership "
+            "may follow up if the balance remains unresolved."
+        ),
+    }
+
     user_prompt = f"""
 Generate a {channel} payment reminder with these details:
 - Hospital: Apex Care Multispeciality
@@ -67,9 +84,13 @@ Generate a {channel} payment reminder with these details:
 - Invoice Amount: ₹{row['invoice_amount']:,.0f}
 - Outstanding: ₹{row['outstanding']:,.0f}
 - Days Overdue: {int(row['aging_days'])} days
+- Amount Tier: {row.get('amount_tier', 'Unknown')}
+- Reminder Strategy: {strategy_name}
 - Financial Note: {row['financial_note']}
 - Risk Profile: {row['risk_label']}
+- Next Recommended Step: {next_action}
 
+{style_instructions.get(reminder_style, style_instructions['personalized'])}
 {channel_instructions.get(channel, channel_instructions['email'])}
 """
 
@@ -101,7 +122,7 @@ def generate_messages_for_queue(queue: pd.DataFrame,
     """
     results = []
     for _, row in queue.head(top_n).iterrows():
-        channel = _pick_channel(row["aging_days"])
+        channel = _pick_channel(row)
         try:
             message = generate_reminder_message(row, channel)
         except Exception as e:
@@ -115,11 +136,19 @@ def generate_messages_for_queue(queue: pd.DataFrame,
     return pd.DataFrame(results)
 
 
-def _pick_channel(aging_days: int) -> str:
-    if aging_days >= 50: return "email"       # Formal for escalations
-    if aging_days >= 40: return "whatsapp"
-    if aging_days >= 30: return "sms"
-    return "sms"
+def _pick_channel(row: pd.Series) -> str:
+    automated_channels = row.get("automated_channels", ["Email"])
+    if isinstance(automated_channels, list) and automated_channels:
+        channel = str(automated_channels[0])
+    else:
+        channel = str(row.get("recommended_channel", "Email"))
+
+    normalized = channel.lower()
+    if "whatsapp" in normalized:
+        return "whatsapp"
+    if "sms" in normalized:
+        return "sms"
+    return "email"
 
 
 if __name__ == "__main__":

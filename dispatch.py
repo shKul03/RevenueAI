@@ -218,6 +218,7 @@ def dispatch_message(
     channel: Channel,
     message: str,
     template_params: list[str] | None = None,
+    allowed_channels: list[Channel] | None = None,
 ) -> DispatchResult:
     """
     Attempt to send a message on the preferred channel.
@@ -235,6 +236,16 @@ def dispatch_message(
     """
     contact = _resolve_contact(invoice_id, account_name)
     chain = FALLBACK_CHAIN.get(channel, FALLBACK_CHAIN["email"])
+    if allowed_channels is not None:
+        allowed = set(allowed_channels)
+        chain = [candidate for candidate in chain if candidate in allowed]
+        if not chain:
+            return DispatchResult(
+                success=False,
+                channel_used=channel,
+                attempted_channels=[],
+                error="No allowed automated channels remain after applying the reminder strategy.",
+            )
     attempted: list[Channel] = []
     last_error: str = ""
 

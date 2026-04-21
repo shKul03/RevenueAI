@@ -100,17 +100,26 @@ def run_pipeline(
     # ── 2.3 Reminder scheduling ───────────────────────────────────
     print("\n[2.3] Attaching reminder schedule...")
     # Changed to source reminder history from the interactions table instead of hardcoded defaults.
+    queue["reminders_sent"] = queue["invoice_id"].apply(get_reminder_count)
+    queue["last_reminder_date"] = queue["invoice_id"].apply(get_last_reminder_date)
     schedules = queue.apply(
         lambda row: schedule_next_reminder(
             int(row["aging_days"]),
-            reminders_sent=get_reminder_count(row["invoice_id"]),
-            last_reminder_date=get_last_reminder_date(row["invoice_id"]),
+            reminders_sent=int(row["reminders_sent"]),
+            last_reminder_date=row["last_reminder_date"],
+            outstanding=float(row["outstanding"]),
+            risk_label=str(row.get("risk_label", "")),
+            risk_score=float(row.get("risk_score", 0) or 0),
+            defaulter_flag=bool(row.get("defaulter_flag", False)),
         ),
         axis=1,
     )
     queue["next_channel"]        = schedules.apply(lambda s: s["channel"])
     queue["next_reminder_date"]  = schedules.apply(lambda s: s["next_scheduled_date"])
     queue["reminder_send_today"] = schedules.apply(lambda s: s["send_today"])
+    queue["next_action"]         = schedules.apply(lambda s: s["next_action"])
+    queue["manual_follow_up_required"] = schedules.apply(lambda s: s["manual_follow_up_required"])
+    queue["reminder_reason"]     = schedules.apply(lambda s: s["reason"])
 
     # Changed to persist outbound reminder events for invoices scheduled to send today.
     for _, row in queue[queue["reminder_send_today"]].iterrows():

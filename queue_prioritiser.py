@@ -9,6 +9,8 @@ Also assigns the recommended outreach channel per BRD rules.
 
 import pandas as pd
 
+from reminder_strategy import build_strategy_context
+
 
 # ── Aging bucket definitions ──────────────────────────────────────────────────
 def _aging_bucket(days: int) -> str:
@@ -20,13 +22,6 @@ def _aging_bucket(days: int) -> str:
 BUCKET_ORDER = {"60+ Days": 0, "45-60 Days": 1, "30-45 Days": 2, "<30 Days": 3}
 
 # ── Outreach channel logic (BRD section 3B) ───────────────────────────────────
-def _recommended_channel(days: int) -> str:
-    if days >= 50:  return "Field Visit + Call"
-    if days >= 40:  return "WhatsApp + Call"
-    if days >= 30:  return "Email + SMS"
-    return "SMS"
-
-
 def build_priority_queue(df: pd.DataFrame) -> pd.DataFrame:
     """
     Takes the enriched + financials DataFrame and returns the sorted queue
@@ -38,9 +33,24 @@ def build_priority_queue(df: pd.DataFrame) -> pd.DataFrame:
     queue = df[df["outstanding"] > 0].copy()
 
     # Derived columns
-    queue["aging_bucket"]         = queue["aging_days"].apply(_aging_bucket)
-    queue["bucket_sort"]          = queue["aging_bucket"].map(BUCKET_ORDER)
-    queue["recommended_channel"]  = queue["aging_days"].apply(_recommended_channel)
+    queue["aging_bucket"] = queue["aging_days"].apply(_aging_bucket)
+    queue["bucket_sort"] = queue["aging_bucket"].map(BUCKET_ORDER)
+
+    strategy_df = pd.DataFrame(
+        queue.apply(
+            lambda row: build_strategy_context(
+                outstanding=float(row["outstanding"]),
+                aging_days=int(row["aging_days"]),
+                risk_label=str(row.get("risk_label", "")),
+                risk_score=float(row.get("risk_score", 0) or 0),
+                defaulter_flag=bool(row.get("defaulter_flag", False)),
+                reminders_sent=0,
+            ),
+            axis=1,
+        ).tolist()
+    )
+    queue = pd.concat([queue.reset_index(drop=True), strategy_df], axis=1)
+    queue["recommended_channel"] = queue["next_channel"]
 
     # Sort: bucket first, then outstanding descending, then risk score descending
     queue = queue.sort_values(

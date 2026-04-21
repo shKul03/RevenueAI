@@ -29,6 +29,7 @@ from interactions import (
 from message_generator import generate_reminder_message
 from penalty_incentive import apply_financials
 from queue_prioritiser import build_priority_queue
+from reminder_strategy import build_strategy_context
 from response_triage import classify_response, schedule_next_reminder, triage_action
 from task_management import add_audit_note, create_task, init_db, update_task_status
 
@@ -41,12 +42,29 @@ QUEUE_RESPONSE_COLUMNS = [
     "aging_bucket",
     "aging_days",
     "outstanding",
+    "amount_tier",
     "incentive_amount",
     "penalty_amount",
     "net_payable",
     "financial_note",
     "risk_label",
     "recommended_channel",
+    "reminder_strategy",
+    "reminder_style",
+    "max_reminders",
+    "reminders_sent",
+    "reminder_limit_reached",
+    "escalation_threshold_days",
+    "escalation_required",
+    "manager_involvement",
+    "cfo_notification_required",
+    "vip_queue_eligible",
+    "automated_channels",
+    "allowed_channels",
+    "playbook_steps",
+    "next_action",
+    "manual_follow_up_required",
+    "reminder_reason",
     "reminder_send_today",
     "next_reminder_channel",
 ]
@@ -119,6 +137,10 @@ def _get_conn() -> sqlite3.Connection:
 
 
 def _sanitize_value(value: Any) -> Any:
+    if isinstance(value, (list, tuple)):
+        return list(value)
+    if isinstance(value, dict):
+        return value
     if pd.isna(value):
         return None
     if isinstance(value, np.generic):
@@ -204,18 +226,45 @@ def _compute_pipeline_state() -> tuple[pd.DataFrame, pd.DataFrame]:
         if col not in queue.columns:
             raise Exception(f"{col} missing after queue build")
         
-    print(queue.columns.tolist())
+    queue["reminders_sent"] = queue["invoice_id"].apply(get_reminder_count)
+    queue["last_reminder_date"] = queue["invoice_id"].apply(get_last_reminder_date)
+
+    strategy_df = pd.DataFrame(
+        queue.apply(
+            lambda row: build_strategy_context(
+                outstanding=float(row["outstanding"]),
+                aging_days=int(row["aging_days"]),
+                risk_label=str(row.get("risk_label", "")),
+                risk_score=float(row.get("risk_score", 0) or 0),
+                defaulter_flag=bool(row.get("defaulter_flag", False)),
+                reminders_sent=int(row["reminders_sent"]),
+            ),
+            axis=1,
+        ).tolist()
+    )
+    strategy_columns = [column for column in strategy_df.columns if column in queue.columns]
+    if strategy_columns:
+        queue = queue.drop(columns=strategy_columns)
+    queue = pd.concat([queue.reset_index(drop=True), strategy_df], axis=1)
+    queue["recommended_channel"] = queue["next_channel"]
 
     schedules = queue.apply(
         lambda row: schedule_next_reminder(
             aging_days=int(row["aging_days"]),
-            reminders_sent=get_reminder_count(row["invoice_id"]),
-            last_reminder_date=get_last_reminder_date(row["invoice_id"]),
+            reminders_sent=int(row["reminders_sent"]),
+            last_reminder_date=row["last_reminder_date"],
+            outstanding=float(row["outstanding"]),
+            risk_label=str(row.get("risk_label", "")),
+            risk_score=float(row.get("risk_score", 0) or 0),
+            defaulter_flag=bool(row.get("defaulter_flag", False)),
         ),
         axis=1,
     )
     queue["reminder_send_today"] = schedules.apply(lambda item: item["send_today"])
     queue["next_reminder_channel"] = schedules.apply(lambda item: item["channel"])
+    queue["next_action"] = schedules.apply(lambda item: item["next_action"])
+    queue["manual_follow_up_required"] = schedules.apply(lambda item: item["manual_follow_up_required"])
+    queue["reminder_reason"] = schedules.apply(lambda item: item["reason"])
 
     return queue, profiles
 
@@ -250,6 +299,21 @@ def _get_queue_row(invoice_id: str) -> pd.Series:
     return match.iloc[0]
 
 
+def _strategy_for_row(row: pd.Series, reminders_sent: int | None = None) -> dict[str, Any]:
+    sent = reminders_sent
+    if sent is None:
+        sent = int(row.get("reminders_sent", get_reminder_count(str(row["invoice_id"]))) or 0)
+
+    return build_strategy_context(
+        outstanding=float(row["outstanding"]),
+        aging_days=int(row["aging_days"]),
+        risk_label=str(row.get("risk_label", "")),
+        risk_score=float(row.get("risk_score", 0) or 0),
+        defaulter_flag=bool(row.get("defaulter_flag", False)),
+        reminders_sent=sent,
+    )
+
+
 def _channel_for_generator(recommended_channel: str) -> str:
     """Normalise any channel string to the three values message_generator understands."""
     channel = recommended_channel.lower()
@@ -270,8 +334,61 @@ def _parse_channel(raw: str) -> Channel:
     return "email"
 
 
+def _display_channel(raw: str) -> str:
+    channel = _parse_channel(raw)
+    if channel == "whatsapp":
+        return "WhatsApp"
+    if channel == "sms":
+        return "SMS"
+    return "Email"
+
+
+def _validate_automated_channel(row: pd.Series, raw_channel: str) -> dict[str, Any]:
+    strategy = _strategy_for_row(row)
+    display_channel = _display_channel(raw_channel)
+
+    if strategy["escalation_required"]:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"{strategy['reminder_strategy']} requires escalation review at "
+                f"{strategy['escalation_threshold_days']} days."
+            ),
+        )
+
+    if strategy["reminder_limit_reached"]:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Maximum of {strategy['max_reminders']} reminders reached for "
+                f"{strategy['amount_tier']} accounts."
+            ),
+        )
+
+    if display_channel not in strategy["automated_channels"]:
+        allowed = ", ".join(strategy["automated_channels"])
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"{display_channel} is not automated for the {strategy['amount_tier']} "
+                f"strategy. Allowed automated channel(s): {allowed}."
+            ),
+        )
+
+    return strategy
+
+
 def _category_value(category: Any) -> str:
     return getattr(category, "value", str(category))
+
+
+def _normalize_task_status(value: str) -> str:
+    normalized = value.strip().lower()
+    if normalized == "in progress":
+        return "In Progress"
+    if normalized == "closed":
+        return "Closed"
+    return "Open"
 
 
 @app.get("/api/health")
@@ -299,7 +416,7 @@ def get_tasks() -> list[dict[str, Any]]:
 @app.put("/api/tasks/{task_id}")
 def put_task(task_id: str, payload: TaskUpdateRequest) -> dict[str, Any]:
     try:
-        payload.status = payload.status.capitalize()
+        payload.status = _normalize_task_status(payload.status)
         updated = update_task_status(task_id, payload.status)
     except ValueError as exc:
         print(f"STATUS ERROR: {payload.status}\nActual error: {exc}")
@@ -327,13 +444,15 @@ def put_task(task_id: str, payload: TaskUpdateRequest) -> dict[str, Any]:
 def generate_reminder(payload: ReminderRequest) -> dict[str, str]:
     row = _get_queue_row(payload.invoice_id)
 
-    # AI-recommended channel (always computed from scoring)
-    ai_recommended_channel = str(row["recommended_channel"])
+    strategy = _strategy_for_row(row)
+    ai_recommended_channel = str(strategy["next_channel"])
 
     # Channel to actually generate the message for:
     # use user's choice if provided, otherwise fall back to AI recommendation
     logging.info("USER CHANNEL CHOICE: %s | AI RECOMMENDED: %s", payload.channel, ai_recommended_channel)
-    user_channel = payload.channel if payload.channel else ai_recommended_channel
+    user_channel = payload.channel or strategy["automated_channels"][0]
+    _validate_automated_channel(row, user_channel)
+    selected_channel = _display_channel(user_channel)
     generator_channel = _channel_for_generator(user_channel)
 
     try:
@@ -341,19 +460,12 @@ def generate_reminder(payload: ReminderRequest) -> dict[str, str]:
             row,
             channel=generator_channel,   # ← uses user choice
         )
-        log_reminder_sent(
-            invoice_id=str(row["invoice_id"]),
-            account_name=str(row["account_name"]),
-            channel=user_channel,
-            message_text=message,
-        )
-        _clear_pipeline_cache()
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Reminder generation failed: {exc}") from exc
 
     return {
         "invoice_id": str(row["invoice_id"]),
-        "channel": user_channel,                  # ← what the message was generated for
+        "channel": selected_channel,
         "ai_recommended_channel": ai_recommended_channel,  # ← AI suggestion (for UI badge)
         "message": message,
     }
@@ -401,9 +513,14 @@ def post_triage(payload: TriageRequest) -> dict[str, Any]:
 def dispatch_reminder(payload: DispatchRequest) -> dict[str, Any]:
     row = _get_queue_row(payload.customerId)
     account_name = str(row["account_name"])
+    strategy = _validate_automated_channel(row, payload.channel)
 
     # Strictly use the channel the user selected — no override
     channel: Channel = _parse_channel(payload.channel)
+    allowed_channels: list[Channel] = [
+        _parse_channel(channel_name)
+        for channel_name in strategy["automated_channels"]
+    ]
 
     try:
         result = dispatch_message(
@@ -411,6 +528,7 @@ def dispatch_reminder(payload: DispatchRequest) -> dict[str, Any]:
             account_name=account_name,
             channel=channel,
             message=payload.message,
+            allowed_channels=allowed_channels,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

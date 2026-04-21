@@ -15,6 +15,7 @@ import pandas as pd
 from datetime import date, timedelta
 from enum import Enum
 from config import MODEL, OLLAMA_URL
+from reminder_strategy import build_strategy_context
 
 # OLLAMA_URL = "http://localhost:11434/api/chat"
 # MODEL      = "llama3.2"
@@ -146,58 +147,93 @@ def triage_action(classification: dict, aging_days: int) -> dict:
 
 
 # ── 2.3 Auto-Reminder Scheduling ─────────────────────────────────────────────
-REMINDER_SCHEDULE = [
-    # (min_aging, channel,              wait_days_before_next)
-    (0,           "SMS",                10),
-    (30,          "Email + SMS",        10),
-    (40,          "WhatsApp + Call",    10),
-    (50,          "Field Visit + Call", 14),
-]
-
-
 def schedule_next_reminder(aging_days: int,
                             reminders_sent: int,
                             last_reminder_date: date | None,
+                            outstanding: float,
+                            risk_label: str = "",
+                            risk_score: float | None = None,
+                            defaulter_flag: bool | None = None,
                             reminder_paused: bool = False) -> dict:
     """
     Determines whether a reminder should be sent today and on which channel.
     """
+    strategy = build_strategy_context(
+        outstanding=outstanding,
+        aging_days=aging_days,
+        risk_label=risk_label,
+        risk_score=risk_score,
+        defaulter_flag=defaulter_flag,
+        reminders_sent=reminders_sent,
+    )
+
     if reminder_paused:
         return {
             "send_today": False,
             "channel": "N/A",
             "next_scheduled_date": "N/A",
-            "reason": "Reminders paused (payment commitment or dispute open)."
+            "reason": "Reminders paused (payment commitment or dispute open).",
+            "next_action": "Hold follow-up until finance review completes.",
+            "manual_follow_up_required": False,
+            "reminders_sent_so_far": reminders_sent,
         }
 
-    # Pick current channel tier
-    channel = "SMS"
-    wait_days = 10
-    for min_age, ch, wait in reversed(REMINDER_SCHEDULE):
-        if aging_days >= min_age:
-            channel = ch
-            wait_days = wait
-            break
-
     today = date.today()
-    if last_reminder_date is None:
-        send_today = True
-        reason     = "First reminder."
-    elif (today - last_reminder_date).days >= wait_days:
-        send_today = True
-        reason     = f"Waiting period of {wait_days} days elapsed."
-    else:
-        send_today = False
-        days_left  = wait_days - (today - last_reminder_date).days
-        reason     = f"Next reminder due in {days_left} day(s)."
+    wait_days = int(strategy["outreach_wait_days"])
+    channel = str(strategy["next_channel"])
+    manual_follow_up_required = channel not in strategy["automated_channels"]
 
-    next_date = today if send_today else last_reminder_date + timedelta(days=wait_days)
+    if strategy["escalation_required"]:
+        return {
+            "send_today": False,
+            "channel": channel,
+            "next_scheduled_date": today.isoformat(),
+            "reason": (
+                f"Escalate at {strategy['escalation_threshold_days']} days for the "
+                f"{strategy['reminder_strategy']} tier."
+            ),
+            "next_action": str(strategy["next_action"]),
+            "manual_follow_up_required": True,
+            "reminders_sent_so_far": reminders_sent,
+        }
+
+    if strategy["reminder_limit_reached"]:
+        return {
+            "send_today": False,
+            "channel": "Escalation Review",
+            "next_scheduled_date": today.isoformat(),
+            "reason": (
+                f"Maximum of {strategy['max_reminders']} reminders reached for this amount tier."
+            ),
+            "next_action": "Move the invoice to escalation review.",
+            "manual_follow_up_required": True,
+            "reminders_sent_so_far": reminders_sent,
+        }
+
+    if last_reminder_date is None:
+        due_by_cadence = True
+        reason = "First follow-up in the amount-tier playbook."
+    elif (today - last_reminder_date).days >= wait_days:
+        due_by_cadence = True
+        reason = f"Waiting period of {wait_days} days elapsed."
+    else:
+        due_by_cadence = False
+        days_left = wait_days - (today - last_reminder_date).days
+        reason = f"Next follow-up due in {days_left} day(s)."
+
+    send_today = due_by_cadence and not manual_follow_up_required
+    next_date = today if due_by_cadence else last_reminder_date + timedelta(days=wait_days)
+
+    if manual_follow_up_required and due_by_cadence:
+        reason = f"Next playbook step is a manual {channel.lower()}."
 
     return {
-        "send_today":          send_today,
-        "channel":             channel,
+        "send_today": send_today,
+        "channel": channel,
         "next_scheduled_date": next_date.isoformat(),
-        "reason":              reason,
+        "reason": reason,
+        "next_action": str(strategy["next_action"]),
+        "manual_follow_up_required": manual_follow_up_required and due_by_cadence,
         "reminders_sent_so_far": reminders_sent,
     }
 
@@ -233,7 +269,14 @@ if __name__ == "__main__":
         (55,  3, date.today() - timedelta(days=5),             True),   # paused
     ]
     for aging, sent, last, paused in scenarios:
-        sched = schedule_next_reminder(aging, sent, last, paused)
+        sched = schedule_next_reminder(
+            aging,
+            sent,
+            last,
+            outstanding=42_000,
+            risk_label="Chronic Delayer",
+            reminder_paused=paused,
+        )
         print(f"Aging: {aging}d | Reminders sent: {sent} | Paused: {paused}")
         print(f"  → Send today? {sched['send_today']} | Channel: {sched['channel']}")
         print(f"  → {sched['reason']}\n")
