@@ -8,6 +8,9 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+import logging
+import json
+import requests
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
@@ -38,7 +41,10 @@ QUEUE_RESPONSE_COLUMNS = [
     "aging_bucket",
     "aging_days",
     "outstanding",
+    "incentive_amount",
+    "penalty_amount",
     "net_payable",
+    "financial_note",
     "risk_label",
     "recommended_channel",
     "reminder_send_today",
@@ -192,6 +198,14 @@ def _compute_pipeline_state() -> tuple[pd.DataFrame, pd.DataFrame]:
     with_financials = apply_financials(enriched)
     queue = build_priority_queue(with_financials)
 
+    # ✅ HARD CHECK
+    required_cols = ["incentive_amount", "penalty_amount", "financial_note"]
+    for col in required_cols:
+        if col not in queue.columns:
+            raise Exception(f"{col} missing after queue build")
+        
+    print(queue.columns.tolist())
+
     schedules = queue.apply(
         lambda row: schedule_next_reminder(
             aging_days=int(row["aging_days"]),
@@ -285,10 +299,13 @@ def get_tasks() -> list[dict[str, Any]]:
 @app.put("/api/tasks/{task_id}")
 def put_task(task_id: str, payload: TaskUpdateRequest) -> dict[str, Any]:
     try:
+        payload.status = payload.status.capitalize()
         updated = update_task_status(task_id, payload.status)
     except ValueError as exc:
+        print(f"STATUS ERROR: {payload.status}\nActual error: {exc}")
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:
+        print(f"STATUS ERROR: {payload.status}\nActual error: {exc}")
         raise HTTPException(status_code=500, detail=f"Task update failed: {exc}") from exc
 
     if not updated:
@@ -437,3 +454,42 @@ def get_interactions(invoice_id: str) -> list[dict[str, Any]]:
     if not _invoice_exists(invoice_id):
         raise HTTPException(status_code=404, detail=f"Invoice '{invoice_id}' not found")
     return get_interactions_by_invoice(invoice_id)
+
+@app.get("/api/ai-summary")
+def ai_summary():
+    try:
+        queue_df, _ = _ensure_pipeline_state()
+        top5 = _records(queue_df, QUEUE_RESPONSE_COLUMNS)[:5]
+
+        payload = {
+            "model": "llama3.2:3b",
+            "stream": False,
+            "prompt": (
+                "You are a revenue collection assistant for Apex Care Multispeciality Hospital. "
+                "Summarize in 2-3 sentences why these accounts are the highest priority in the "
+                "collection queue. Be specific about names, outstanding amounts, aging, and risk factors.\n\n"
+                f"Top queue entries:\n{json.dumps(top5, indent=2)}"
+            ),
+        }
+        logging.info("Sending request to Ollama...")
+        response = requests.post("http://10.30.1.34:11434/api/generate", json=payload, timeout=60)
+        logging.info("Ollama status: %s", response.status_code)
+        logging.info("Ollama response: %s", response.text[:500])
+        response.raise_for_status()
+        return {"summary": response.json()["response"]}
+    except Exception as exc:
+        logging.error("AI summary failed: %s", exc, exc_info=True)
+        raise HTTPException(status_code=500, detail=str(exc))
+
+@app.get("/api/debug/payer-categories")
+def debug_payer_categories():
+    with _get_conn() as conn:
+        rows = conn.execute("SELECT DISTINCT payer_category FROM invoices").fetchall()
+    return {"categories": [r["payer_category"] for r in rows]}
+
+
+
+@app.get("/api/debug/refresh")
+def force_refresh():
+    _clear_pipeline_cache()
+    return {"status": "cache cleared"}
