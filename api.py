@@ -15,9 +15,11 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
+from cfo_forecast import approve_incentive, build_cfo_forecast, init_cfo_db
 from data_ingestor import load_data
 from defaulter_scoring import build_payer_profiles, enrich_current_with_risk
 from dispatch import dispatch_message, Channel
+from dso_analytics import build_dso_analytics
 from interactions import (
     get_interactions_by_invoice,
     get_last_reminder_date,
@@ -123,6 +125,10 @@ class TriageRequest(BaseModel):
     response_text: str
 
 
+class CfoApprovalRequest(BaseModel):
+    approved_by: str = "CFO"
+
+
 _cache_lock = Lock()
 _pipeline_cache: dict[str, Any] = {
     "queue_df": None,
@@ -213,6 +219,7 @@ def _build_profiles_with_category(historical: pd.DataFrame) -> pd.DataFrame:
 def _compute_pipeline_state() -> tuple[pd.DataFrame, pd.DataFrame]:
     init_db()
     init_interactions_db()
+    init_cfo_db()
 
     current, historical = load_data()
     profiles = _build_profiles_with_category(historical)
@@ -406,6 +413,48 @@ def get_queue() -> list[dict[str, Any]]:
 def get_profiles() -> list[dict[str, Any]]:
     _, profiles_df = _ensure_pipeline_state()
     return _records(profiles_df, PROFILE_RESPONSE_COLUMNS)
+
+
+@app.get("/api/cfo/forecast")
+def get_cfo_forecast() -> dict[str, Any]:
+    queue_df, profiles_df = _ensure_pipeline_state()
+    _, historical_df = load_data()
+    return build_cfo_forecast(queue_df, profiles_df, historical_df)
+
+
+@app.get("/api/dso/analytics")
+def get_dso_analytics() -> dict[str, Any]:
+    current_df, historical_df = load_data()
+    return build_dso_analytics(current_df, historical_df)
+
+
+@app.post("/api/cfo/incentives/{invoice_id}/approve")
+def approve_cfo_incentive(invoice_id: str, payload: CfoApprovalRequest) -> dict[str, Any]:
+    queue_df, profiles_df = _ensure_pipeline_state()
+    _, historical_df = load_data()
+    forecast = build_cfo_forecast(queue_df, profiles_df, historical_df)
+    proposal = next(
+        (
+            item
+            for item in forecast["incentive_approvals"]
+            if item["invoice_id"] == invoice_id
+        ),
+        None,
+    )
+
+    if proposal is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"No CFO incentive proposal found for invoice '{invoice_id}'",
+        )
+
+    return approve_incentive(
+        invoice_id=invoice_id,
+        account_name=str(proposal["account_name"]),
+        discount_percent=float(proposal["discount_percent"]),
+        incentive_amount=float(proposal["incentive_amount"]),
+        approved_by=payload.approved_by,
+    )
 
 
 @app.get("/api/tasks")
