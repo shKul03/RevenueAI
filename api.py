@@ -11,11 +11,13 @@ import pandas as pd
 import logging
 import json
 import requests
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 from cfo_forecast import approve_incentive, build_cfo_forecast, init_cfo_db
+from behavioral_scorecard import build_behavioral_scorecards
+from data_mapper import confirm_ingestion_preview, create_ingestion_preview, init_ingestion_db
 from data_ingestor import load_data
 from defaulter_scoring import build_payer_profiles, enrich_current_with_risk
 from dispatch import dispatch_message, Channel
@@ -30,6 +32,7 @@ from interactions import (
 )
 from message_generator import generate_reminder_message
 from penalty_incentive import apply_financials
+from playbook_generator import clear_playbook_cache, generate_intervention_playbook, init_playbook_db
 from queue_prioritiser import build_priority_queue
 from reminder_strategy import build_strategy_context
 from response_triage import classify_response, schedule_next_reminder, triage_action
@@ -129,6 +132,10 @@ class CfoApprovalRequest(BaseModel):
     approved_by: str = "CFO"
 
 
+class IngestionConfirmRequest(BaseModel):
+    preview_id: str
+
+
 _cache_lock = Lock()
 _pipeline_cache: dict[str, Any] = {
     "queue_df": None,
@@ -220,6 +227,8 @@ def _compute_pipeline_state() -> tuple[pd.DataFrame, pd.DataFrame]:
     init_db()
     init_interactions_db()
     init_cfo_db()
+    init_playbook_db()
+    init_ingestion_db()
 
     current, historical = load_data()
     profiles = _build_profiles_with_category(historical)
@@ -403,6 +412,29 @@ def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
+@app.post("/api/ingestion/preview")
+async def preview_ingestion(file: UploadFile = File(...)) -> dict[str, Any]:
+    try:
+        file_bytes = await file.read()
+        return create_ingestion_preview(file_bytes, file.filename or "upload.csv")
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Ingestion preview failed: {exc}") from exc
+
+
+@app.post("/api/ingestion/confirm")
+def confirm_ingestion(payload: IngestionConfirmRequest) -> dict[str, Any]:
+    try:
+        result = confirm_ingestion_preview(payload.preview_id)
+        _clear_pipeline_cache()
+        return result
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Ingestion import failed: {exc}") from exc
+
+
 @app.get("/api/queue")
 def get_queue() -> list[dict[str, Any]]:
     queue_df, _ = _ensure_pipeline_state()
@@ -413,6 +445,20 @@ def get_queue() -> list[dict[str, Any]]:
 def get_profiles() -> list[dict[str, Any]]:
     _, profiles_df = _ensure_pipeline_state()
     return _records(profiles_df, PROFILE_RESPONSE_COLUMNS)
+
+
+@app.get("/api/behavioral-scorecards")
+def get_behavioral_scorecards() -> list[dict[str, Any]]:
+    queue_df, profiles_df = _ensure_pipeline_state()
+    current_df, historical_df = load_data()
+    return build_behavioral_scorecards(queue_df, profiles_df, current_df, historical_df)
+
+
+@app.get("/api/playbooks/{invoice_id}")
+def get_intervention_playbook(invoice_id: str) -> dict[str, Any]:
+    row = _get_queue_row(invoice_id)
+    _, historical_df = load_data()
+    return generate_intervention_playbook(row, historical_df)
 
 
 @app.get("/api/cfo/forecast")
@@ -534,6 +580,7 @@ def post_triage(payload: TriageRequest) -> dict[str, Any]:
             response_text=payload.response_text,
             ai_classification=_category_value(classification["category"]),
         )
+        clear_playbook_cache(str(row["invoice_id"]))
         task_created = False
         if action.get("create_task"):
             create_task(
@@ -601,6 +648,7 @@ def dispatch_reminder(payload: DispatchRequest) -> dict[str, Any]:
             channel=result.channel_used,
             message_text=payload.message,
         )
+        clear_playbook_cache(payload.customerId)
         _clear_pipeline_cache()
     except Exception:
         pass
