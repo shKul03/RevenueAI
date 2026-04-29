@@ -1,7 +1,7 @@
 """
 T1 – Database Setup & Excel Seeder
 ===================================
-Run this ONCE to seed revenue_poc.db from POC_Sample_Data.xlsx.
+Run this ONCE to seed the configured SQLite database from the configured sample workbook.
 After seeding, the Excel file is no longer needed — all reads/writes
 go through SQLite.
 
@@ -16,9 +16,9 @@ import sqlite3
 import pandas as pd
 from contextlib import contextmanager
 from datetime import date
+from config import DB_PATH, FALLBACK_XLSX
 
-DB_PATH          = "revenue_poc.db"
-DEFAULT_XLSX     = "POC_Sample_Data.xlsx"
+DEFAULT_XLSX     = FALLBACK_XLSX
 CURRENT_SHEET    = "Apex Care Multispeciality"
 HISTORICAL_SHEET = "Historical data"
 

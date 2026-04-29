@@ -1,6 +1,6 @@
 """
 Task 3 – Task & Case Management
-Persists tasks and field-visit logs to SQLite (revenue_poc.db).
+Persists tasks and field-visit logs to the configured SQLite database.
 
 Tables
 ------
@@ -26,9 +26,9 @@ from contextlib import contextmanager
 from datetime import date, timedelta
 
 import pandas as pd
+from config import DB_PATH
 
 # ── Config ────────────────────────────────────────────────────────────────────
-DB_PATH                    = "revenue_poc.db"
 DEFAULT_DUE_DAYS           = 7   # days until task is due when not specified
 ESCALATION_AGING_THRESHOLD = 50  # aging_days threshold for auto-escalation
 

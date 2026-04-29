@@ -17,8 +17,8 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from config import DB_PATH
 
-DB_PATH = "revenue_poc.db"
 TRAILING_SALES_DAYS = 90
 
 
@@ -352,7 +352,7 @@ def build_dso_analytics(current_df: pd.DataFrame, historical_df: pd.DataFrame) -
         "average_daily_sales": current_snapshot["average_daily_sales"],
         "trailing_sales": current_snapshot["trailing_sales"],
         "bottleneck_stages": stages,
-        "ai_recommendation": _recommendation(
+        "recommendation": _recommendation(
             current_snapshot["dso"],
             current_snapshot["average_daily_sales"],
             stages,

@@ -15,6 +15,7 @@ from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
+from config import DB_PATH, MODEL, OLLAMA_GENERATE_URL
 from cfo_forecast import approve_incentive, build_cfo_forecast, init_cfo_db
 from behavioral_scorecard import build_behavioral_scorecards
 from data_mapper import confirm_ingestion_preview, create_ingestion_preview, init_ingestion_db
@@ -36,10 +37,9 @@ from playbook_generator import clear_playbook_cache, generate_intervention_playb
 from queue_prioritiser import build_priority_queue
 from reminder_strategy import build_strategy_context
 from response_triage import classify_response, schedule_next_reminder, triage_action
-from task_management import add_audit_note, create_task, init_db, update_task_status
+from task_management import add_audit_note, create_tasks_from_triage, init_db, update_task_status
 
 
-DB_PATH = "revenue_poc.db"
 QUEUE_RESPONSE_COLUMNS = [
     "queue_rank",
     "invoice_id",
@@ -540,11 +540,11 @@ def generate_reminder(payload: ReminderRequest) -> dict[str, str]:
     row = _get_queue_row(payload.invoice_id)
 
     strategy = _strategy_for_row(row)
-    ai_recommended_channel = str(strategy["next_channel"])
+    recommended_channel = str(strategy["next_channel"])
 
     # Channel to actually generate the message for:
-    # use user's choice if provided, otherwise fall back to AI recommendation
-    logging.info("USER CHANNEL CHOICE: %s | AI RECOMMENDED: %s", payload.channel, ai_recommended_channel)
+    # use user's choice if provided, otherwise fall back to strategy recommendation
+    logging.info("USER CHANNEL CHOICE: %s | RECOMMENDED: %s", payload.channel, recommended_channel)
     user_channel = payload.channel or strategy["automated_channels"][0]
     _validate_automated_channel(row, user_channel)
     selected_channel = _display_channel(user_channel)
@@ -561,7 +561,7 @@ def generate_reminder(payload: ReminderRequest) -> dict[str, str]:
     return {
         "invoice_id": str(row["invoice_id"]),
         "channel": selected_channel,
-        "ai_recommended_channel": ai_recommended_channel,  # ← AI suggestion (for UI badge)
+        "recommended_channel": recommended_channel,
         "message": message,
     }
 
@@ -583,13 +583,13 @@ def post_triage(payload: TriageRequest) -> dict[str, Any]:
         clear_playbook_cache(str(row["invoice_id"]))
         task_created = False
         if action.get("create_task"):
-            create_task(
+            task_id = create_tasks_from_triage(
                 invoice_id=str(row["invoice_id"]),
                 account_name=str(row["account_name"]),
-                task_type=str(action.get("task_type") or "General Follow-up"),
+                triage_result=action,
                 aging_days=int(row["aging_days"]),
             )
-            task_created = True
+            task_created = task_id is not None
         _clear_pipeline_cache()
     except HTTPException:
         raise
@@ -677,7 +677,7 @@ def ai_summary():
         top5 = _records(queue_df, QUEUE_RESPONSE_COLUMNS)[:5]
 
         payload = {
-            "model": "llama3.2:3b",
+            "model": MODEL,
             "stream": False,
             "prompt": (
                 "You are a revenue collection assistant for Apex Care Multispeciality Hospital. "
@@ -687,7 +687,7 @@ def ai_summary():
             ),
         }
         logging.info("Sending request to Ollama...")
-        response = requests.post("http://10.30.1.34:11434/api/generate", json=payload, timeout=60)
+        response = requests.post(OLLAMA_GENERATE_URL, json=payload, timeout=60)
         logging.info("Ollama status: %s", response.status_code)
         logging.info("Ollama response: %s", response.text[:500])
         response.raise_for_status()

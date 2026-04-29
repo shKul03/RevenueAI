@@ -1,7 +1,7 @@
 """
 T3 – Data Ingestor (SQLite-backed)
 ====================================
-Reads current invoices and payer history from revenue_poc.db.
+Reads current invoices and payer history from the configured SQLite database.
 Excel is no longer read at runtime — it was used once by db_setup.py to seed.
 
 Falls back to Excel if the DB is missing or empty, so the pipeline
@@ -16,9 +16,8 @@ import os
 import pandas as pd
 from contextlib import contextmanager
 from datetime import date
+from config import DB_PATH, FALLBACK_XLSX
 
-DB_PATH      = "revenue_poc.db"
-FALLBACK_XLSX = "POC_Sample_Data.xlsx"
 CURRENT_SHEET    = "Apex Care Multispeciality"
 HISTORICAL_SHEET = "Historical data"
 

@@ -15,8 +15,8 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from config import DB_PATH
 
-DB_PATH = "revenue_poc.db"
 HIGH_VALUE_THRESHOLD = 50_000
 DEFAULT_SEND_WINDOWS = {
     "Email": "08:30-10:30",

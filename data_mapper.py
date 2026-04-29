@@ -20,10 +20,9 @@ from typing import Any
 import pandas as pd
 import requests
 
+from config import ANTHROPIC_MODEL, ANTHROPIC_URL, DB_PATH
 
-DB_PATH = "revenue_poc.db"
-ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
-MODEL_NAME = "claude-sonnet-4-5"
+MODEL_NAME = ANTHROPIC_MODEL
 INTERNAL_FIELDS = [
     "invoice_id",
     "payer_category",

@@ -8,6 +8,7 @@ deterministic, clearly labeled mock playbooks so the UI remains usable.
 
 from __future__ import annotations
 
+from asyncio.log import logger
 import json
 import os
 import sqlite3
@@ -19,10 +20,10 @@ import numpy as np
 import pandas as pd
 import requests
 
+from config import DB_PATH, OLLAMA_PLAYBOOK_MODEL, OLLAMA_URL
 
-DB_PATH = "revenue_poc.db"
-MODEL_NAME = "claude-sonnet-4-5"
-ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
+OLLAMA_MODEL_NAME = OLLAMA_PLAYBOOK_MODEL
+MODEL_NAME = OLLAMA_PLAYBOOK_MODEL
 SYSTEM_PROMPT = """
 You are a senior hospital revenue-cycle strategist.
 Generate a recovery playbook for one overdue invoice.
@@ -348,65 +349,66 @@ def _extract_json(text: str) -> dict[str, Any]:
     return json.loads(cleaned)
 
 
-def _claude_playbook(row: pd.Series, historical_df: pd.DataFrame) -> dict[str, Any]:
-    api_key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
-    if not api_key:
-        raise RuntimeError("ANTHROPIC_API_KEY is not set")
-
+def _ollama_playbook(row: pd.Series, historical_df: pd.DataFrame) -> dict[str, Any]:
     similar_cases, basis = _similar_case_stats(row, historical_df)
+    logger.info(f"Generating playbook for invoice {row['invoice_id']} using Ollama with similar case basis: {basis}")
+    user_prompt = (
+        "Generate an intervention playbook for this overdue hospital invoice.\n"
+        "Return ONLY valid JSON.\n"
+        f"Account: {row['account_name']}\n"
+        f"Payer category: {row.get('payer_category', 'Unknown')}\n"
+        f"Invoice ID: {row['invoice_id']}\n"
+        f"Outstanding: INR {float(row.get('outstanding', 0) or 0):,.0f}\n"
+        f"Amount tier: {row.get('amount_tier', _amount_tier(float(row.get('outstanding', 0) or 0)))}\n"
+        f"Aging days: {int(row.get('aging_days', 0) or 0)}\n"
+        f"Aging bucket: {_aging_bucket(int(row.get('aging_days', 0) or 0))}\n"
+        f"Risk label: {row.get('risk_label', 'Unknown')}\n"
+        f"Reminder strategy: {row.get('reminder_strategy', 'Standard follow-up')}\n"
+        f"Automated channels available: {', '.join(row.get('automated_channels', ['Email']))}\n"
+        f"Next action currently suggested: {row.get('next_action', 'Follow up for payment confirmation')}\n"
+        f"Similar case basis: {basis}\n"
+        f"Similar case recovery rate: {similar_cases['recovery_rate']:.2f}\n"
+        f"Similar case average days to pay: {similar_cases['avg_days_to_pay']:.1f}\n"
+        f"Similar case sample size: {similar_cases['sample_size']}\n"
+    )
+
     payload = {
-        "model": MODEL_NAME,
-        "max_tokens": 900,
-        "system": SYSTEM_PROMPT,
+        "model": OLLAMA_MODEL_NAME,
+        "stream": False,
+        "format": "json",
+        "options": {
+            "temperature": 0.2,
+            "num_predict": 900,
+        },
         "messages": [
             {
+                "role": "system",
+                "content": SYSTEM_PROMPT,
+            },
+            {
                 "role": "user",
-                "content": (
-                    "Generate an intervention playbook for this overdue hospital invoice.\n"
-                    f"Account: {row['account_name']}\n"
-                    f"Payer category: {row.get('payer_category', 'Unknown')}\n"
-                    f"Invoice ID: {row['invoice_id']}\n"
-                    f"Outstanding: INR {float(row.get('outstanding', 0) or 0):,.0f}\n"
-                    f"Amount tier: {row.get('amount_tier', _amount_tier(float(row.get('outstanding', 0) or 0)))}\n"
-                    f"Aging days: {int(row.get('aging_days', 0) or 0)}\n"
-                    f"Aging bucket: {_aging_bucket(int(row.get('aging_days', 0) or 0))}\n"
-                    f"Risk label: {row.get('risk_label', 'Unknown')}\n"
-                    f"Reminder strategy: {row.get('reminder_strategy', 'Standard follow-up')}\n"
-                    f"Automated channels available: {', '.join(row.get('automated_channels', ['Email']))}\n"
-                    f"Next action currently suggested: {row.get('next_action', 'Follow up for payment confirmation')}\n"
-                    f"Similar case basis: {basis}\n"
-                    f"Similar case recovery rate: {similar_cases['recovery_rate']:.2f}\n"
-                    f"Similar case average days to pay: {similar_cases['avg_days_to_pay']:.1f}\n"
-                    f"Similar case sample size: {similar_cases['sample_size']}\n"
-                ),
-            }
+                "content": user_prompt,
+            },
         ],
     }
 
     response = requests.post(
-        ANTHROPIC_URL,
+        OLLAMA_URL,
         json=payload,
-        headers={
-            "x-api-key": api_key,
-            "anthropic-version": "2023-06-01",
-            "content-type": "application/json",
-        },
-        timeout=60,
+        timeout=120,
     )
     response.raise_for_status()
+
     response_payload = response.json()
-    text = "".join(
-        block.get("text", "")
-        for block in response_payload.get("content", [])
-        if block.get("type") == "text"
-    )
+    text = response_payload.get("message", {}).get("content", "")
 
     parsed = _extract_json(text)
     steps = parsed.get("steps", [])
     manual_steps = sum(1 for step in steps if step.get("requires_approval"))
+
     return {
-        "model_name": MODEL_NAME,
-        "source_mode": "Claude",
+        "model_name": OLLAMA_MODEL_NAME,
+        "source_mode": "Ollama",
         "similar_case_basis": parsed.get(
             "similar_case_basis",
             f"Based on {basis} with {similar_cases['sample_size']} comparable invoice(s).",
@@ -417,8 +419,6 @@ def _claude_playbook(row: pd.Series, historical_df: pd.DataFrame) -> dict[str, A
             "manual_steps": manual_steps,
         },
     }
-
-
 def generate_intervention_playbook(
     row: pd.Series,
     historical_df: pd.DataFrame,
@@ -426,15 +426,18 @@ def generate_intervention_playbook(
 ) -> dict[str, Any]:
     invoice_id = str(row["invoice_id"])
     account_name = str(row["account_name"])
-
+    logger.info("Inside generate_intervention_playbook")
     if not force_refresh:
+        logger.info(f"Checking cache for invoice {invoice_id}")
         cached = _cached_playbook(invoice_id)
         if cached is not None:
             return cached
 
     try:
-        playbook = _claude_playbook(row, historical_df)
-    except Exception:
+        logger.info(f"No cache found for invoice {invoice_id}, generating new playbook using Ollama.")
+        playbook = _ollama_playbook(row, historical_df)
+    except Exception as e:
+        logger.warning(f"Ollama playbook generation failed for invoice {invoice_id}, falling back to mock playbook. Error: {str(e)}")
         playbook = _fallback_playbook(row, historical_df)
 
     return _store_playbook(invoice_id, account_name, playbook)

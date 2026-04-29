@@ -1,5 +1,35 @@
-MODEL = "llama3.2:3b"
-OLLAMA_URL = "http://10.30.1.34:11434/api/chat"
+import os
+
+from dotenv import load_dotenv
+
+
+load_dotenv()
+
+
+def _env(name: str) -> str:
+    value = os.environ.get(name, "").strip()
+    if not value:
+        raise RuntimeError(f"Missing required environment variable: {name}")
+    return value
+
+
+DB_PATH = _env("DB_PATH")
+FALLBACK_XLSX = _env("FALLBACK_XLSX")
+MODEL = _env("OLLAMA_MODEL")
+OLLAMA_URL = _env("OLLAMA_CHAT_URL")
+OLLAMA_GENERATE_URL = _env("OLLAMA_GENERATE_URL")
+OLLAMA_PLAYBOOK_MODEL = _env("OLLAMA_PLAYBOOK_MODEL")
+ANTHROPIC_URL = _env("ANTHROPIC_URL")
+ANTHROPIC_MODEL = _env("ANTHROPIC_MODEL")
+GMAIL_SMTP_HOST = _env("GMAIL_SMTP_HOST")
+GMAIL_SMTP_PORT = int(_env("GMAIL_SMTP_PORT"))
+GMAIL_FROM_NAME = _env("GMAIL_FROM_NAME")
+DEFAULT_PHONE_COUNTRY_CODE = _env("DEFAULT_PHONE_COUNTRY_CODE")
+META_GRAPH_BASE_URL = _env("META_GRAPH_BASE_URL")
+META_WHATSAPP_API_VERSION = _env("META_WHATSAPP_API_VERSION")
+DEFAULT_CONTACT_EMAIL = _env("DEFAULT_CONTACT_EMAIL")
+DEFAULT_CONTACT_PHONE = _env("DEFAULT_CONTACT_PHONE")
+DEFAULT_CONTACT_WHATSAPP = _env("DEFAULT_CONTACT_WHATSAPP")
 
 """
 # 1. Full pipeline without AI

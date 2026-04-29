@@ -9,9 +9,6 @@ import requests
 import pandas as pd
 from config import OLLAMA_URL, MODEL
 
-# OLLAMA_URL = "http://localhost:11434/api/chat"
-# MODEL      = "llama3.2"
-
 SYSTEM_PROMPT = """You are a professional revenue collection assistant for Apex Care Multispeciality Hospital.
 Your job is to draft polite, empathetic, and firm payment reminder messages.
 Always include: the invoice amount, days overdue, any applicable incentive or penalty, and a clear call to action.

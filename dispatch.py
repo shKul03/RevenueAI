@@ -16,6 +16,15 @@ from email.mime.text import MIMEText
 from typing import Literal
 
 from dotenv import load_dotenv
+from config import (
+    DB_PATH,
+    DEFAULT_PHONE_COUNTRY_CODE,
+    GMAIL_FROM_NAME,
+    GMAIL_SMTP_HOST,
+    GMAIL_SMTP_PORT,
+    META_GRAPH_BASE_URL,
+    META_WHATSAPP_API_VERSION,
+)
 
 load_dotenv()
 
@@ -53,7 +62,7 @@ def _send_email(to_email: str, message: str, account_name: str) -> str:
     """Send email via Gmail SMTP. Returns a message ID string on success, raises on failure."""
     gmail_user     = os.getenv("GMAIL_USER")
     gmail_password = os.getenv("GMAIL_APP_PASSWORD")
-    from_name      = os.getenv("GMAIL_FROM_NAME", "Apex Care Revenue Team")
+    from_name      = os.getenv("GMAIL_FROM_NAME", GMAIL_FROM_NAME)
 
     if not gmail_user:
         raise EnvironmentError("GMAIL_USER is not set in .env")
@@ -68,9 +77,8 @@ def _send_email(to_email: str, message: str, account_name: str) -> str:
     # Plain-text body
     msg.attach(MIMEText(message, "plain"))
 
-    # Send via Gmail SMTP SSL (port 465)
     context = ssl.create_default_context()
-    with smtplib.SMTP_SSL("smtp.gmail.com", 465, context=context) as smtp:
+    with smtplib.SMTP_SSL(GMAIL_SMTP_HOST, GMAIL_SMTP_PORT, context=context) as smtp:
         smtp.login(gmail_user, gmail_password)
         smtp.sendmail(gmail_user, to_email, msg.as_string())
 
@@ -98,7 +106,7 @@ def _send_sms(to_phone: str, message: str) -> str:
 
     # Ensure E.164 format
     if not to_phone.startswith("+"):
-        to_phone = "+91" + to_phone.lstrip("0")
+        to_phone = DEFAULT_PHONE_COUNTRY_CODE + to_phone.lstrip("0")
 
     print("FINAL TO PHONE:", to_phone)
     
@@ -126,7 +134,7 @@ def _send_whatsapp(to_phone: str, message: str, template_params: list[str] | Non
     access_token    = os.getenv("WHATSAPP_ACCESS_TOKEN")
     phone_number_id = os.getenv("WHATSAPP_PHONE_NUMBER_ID")
     template_name   = os.getenv("META_WHATSAPP_TEMPLATE_NAME", "")
-    api_version     = os.getenv("META_WHATSAPP_API_VERSION", "v19.0")
+    api_version     = os.getenv("META_WHATSAPP_API_VERSION", META_WHATSAPP_API_VERSION)
 
     if not access_token:
         raise EnvironmentError("WHATSAPP_ACCESS_TOKEN is not set in .env")
@@ -137,10 +145,10 @@ def _send_whatsapp(to_phone: str, message: str, template_params: list[str] | Non
 
     # Ensure E.164 format
     if not to_phone.startswith("+"):
-        to_phone = "+91" + to_phone.lstrip("0")
+        to_phone = DEFAULT_PHONE_COUNTRY_CODE + to_phone.lstrip("0")
     to_phone_clean = to_phone.lstrip("+")  # Meta expects no '+' prefix
 
-    url = f"https://graph.facebook.com/{api_version}/{phone_number_id}/messages"
+    url = f"{META_GRAPH_BASE_URL}/{api_version}/{phone_number_id}/messages"
     headers = {
         "Authorization": f"Bearer {access_token}",
         "Content-Type": "application/json",
@@ -193,7 +201,7 @@ def _send_whatsapp(to_phone: str, message: str, template_params: list[str] | Non
 def _resolve_contact(invoice_id: str, account_name: str) -> dict:
     """Look up payer contact details from payer_contacts table."""
     import sqlite3
-    db_path = os.getenv("DB_PATH", "revenue_poc.db")
+    db_path = os.getenv("DB_PATH", DB_PATH)
     with sqlite3.connect(db_path) as conn:
         conn.row_factory = sqlite3.Row
         row = conn.execute(

@@ -8,16 +8,14 @@ Run once (safe to re-run):
 """
 
 import sqlite3
-import os
-
-DB_PATH = os.getenv("DB_PATH", "revenue_poc.db")
+from config import DB_PATH, DEFAULT_CONTACT_EMAIL, DEFAULT_CONTACT_PHONE, DEFAULT_CONTACT_WHATSAPP
 
 # ── Your real/test contact details ──────────────────────────────────────────
 # For POC, all accounts point to your number/email.
 # Replace per-account when going live.
-DEFAULT_EMAIL    = "shlokakulkarni22@gmail.com"
-DEFAULT_PHONE    = "+918007733622"
-DEFAULT_WHATSAPP = "+918007733622"
+DEFAULT_EMAIL    = DEFAULT_CONTACT_EMAIL
+DEFAULT_PHONE    = DEFAULT_CONTACT_PHONE
+DEFAULT_WHATSAPP = DEFAULT_CONTACT_WHATSAPP
 
 def reseed(db_path: str = DB_PATH) -> None:
     print(f"Connecting to: {db_path}")

@@ -15,8 +15,7 @@ import uuid
 from contextlib import contextmanager
 from datetime import date
 
-
-DB_PATH = "revenue_poc.db"
+from config import DB_PATH
 
 
 @contextmanager

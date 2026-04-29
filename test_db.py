@@ -19,8 +19,7 @@ import argparse
 import sqlite3
 from contextlib import contextmanager
 from datetime import date, timedelta
-
-DB_PATH = "revenue_poc.db"
+from config import DB_PATH
 
 TEST_ACCOUNTS = [
     "United Health TPA",

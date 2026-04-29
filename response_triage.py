@@ -17,8 +17,6 @@ from enum import Enum
 from config import MODEL, OLLAMA_URL
 from reminder_strategy import build_strategy_context
 
-# OLLAMA_URL = "http://localhost:11434/api/chat"
-# MODEL      = "llama3.2"
 
 
 # ── Response categories ───────────────────────────────────────────────────────
