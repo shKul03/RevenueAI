@@ -38,7 +38,27 @@ def _get_conn():
 
 def _load_from_db() -> tuple[pd.DataFrame, pd.DataFrame]:
     with _get_conn() as conn:
-        current = pd.read_sql_query("""
+        invoice_columns = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(invoices)").fetchall()
+        }
+        incentive_approved_select = (
+            "COALESCE(incentive_approved, 0)"
+            if "incentive_approved" in invoice_columns
+            else "0"
+        )
+        approved_pct_select = (
+            "COALESCE(approved_discount_pct, 0)"
+            if "approved_discount_pct" in invoice_columns
+            else "0"
+        )
+        approved_amount_select = (
+            "COALESCE(approved_discount_amount, 0)"
+            if "approved_discount_amount" in invoice_columns
+            else "0"
+        )
+
+        current = pd.read_sql_query(f"""
             SELECT
                 invoice_id       AS invoice_id,
                 payer_category,
@@ -50,7 +70,10 @@ def _load_from_db() -> tuple[pd.DataFrame, pd.DataFrame]:
                 invoice_amount,
                 amount_paid,
                 payment_status,
-                payment_date
+                payment_date,
+                {incentive_approved_select} AS incentive_approved,
+                {approved_pct_select} AS approved_discount_pct,
+                {approved_amount_select} AS approved_discount_amount
             FROM invoices
         """, conn)
 

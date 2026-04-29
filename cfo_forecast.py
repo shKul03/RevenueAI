@@ -36,6 +36,7 @@ def _get_conn():
 
 def init_cfo_db() -> None:
     with _get_conn() as conn:
+        _ensure_invoice_approval_columns(conn)
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS cfo_incentive_approvals (
@@ -49,6 +50,49 @@ def init_cfo_db() -> None:
             )
             """
         )
+        _sync_approved_incentives_to_invoices(conn)
+
+
+def _column_exists(conn: sqlite3.Connection, table: str, column: str) -> bool:
+    return any(row["name"] == column for row in conn.execute(f"PRAGMA table_info({table})"))
+
+
+def _ensure_invoice_approval_columns(conn: sqlite3.Connection) -> None:
+    columns = {
+        "incentive_approved": "INTEGER NOT NULL DEFAULT 0",
+        "approved_discount_pct": "REAL NOT NULL DEFAULT 0",
+        "approved_discount_amount": "REAL NOT NULL DEFAULT 0",
+    }
+    for column, definition in columns.items():
+        if not _column_exists(conn, "invoices", column):
+            conn.execute(f"ALTER TABLE invoices ADD COLUMN {column} {definition}")
+
+
+def _sync_approved_incentives_to_invoices(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        """
+        UPDATE invoices
+           SET incentive_approved = 1,
+               approved_discount_pct = (
+                   SELECT discount_percent
+                   FROM cfo_incentive_approvals
+                   WHERE cfo_incentive_approvals.invoice_id = invoices.invoice_id
+                     AND cfo_incentive_approvals.status = 'Approved'
+               ),
+               approved_discount_amount = (
+                   SELECT incentive_amount
+                   FROM cfo_incentive_approvals
+                   WHERE cfo_incentive_approvals.invoice_id = invoices.invoice_id
+                     AND cfo_incentive_approvals.status = 'Approved'
+               )
+         WHERE EXISTS (
+             SELECT 1
+             FROM cfo_incentive_approvals
+             WHERE cfo_incentive_approvals.invoice_id = invoices.invoice_id
+               AND cfo_incentive_approvals.status = 'Approved'
+         )
+        """
+    )
 
 
 def approve_incentive(
@@ -86,6 +130,18 @@ def approve_incentive(
                 approved_at,
             ),
         )
+        conn.execute(
+            """
+            UPDATE invoices
+               SET incentive_approved = 1,
+                   approved_discount_pct = ?,
+                   approved_discount_amount = ?,
+                   updated_at = date('now')
+             WHERE invoice_id = ?
+            """,
+            (discount_percent, incentive_amount, invoice_id),
+        )
+        _sync_approved_incentives_to_invoices(conn)
 
     return {
         "invoice_id": invoice_id,

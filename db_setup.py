@@ -56,6 +56,9 @@ CREATE TABLE IF NOT EXISTS invoices (
     amount_paid      REAL NOT NULL DEFAULT 0,
     payment_status   TEXT NOT NULL DEFAULT 'Unpaid',
     payment_date     TEXT,
+    incentive_approved INTEGER NOT NULL DEFAULT 0,
+    approved_discount_pct REAL NOT NULL DEFAULT 0,
+    approved_discount_amount REAL NOT NULL DEFAULT 0,
     created_at       TEXT NOT NULL DEFAULT (date('now')),
     updated_at       TEXT NOT NULL DEFAULT (date('now'))
 );
@@ -106,6 +109,22 @@ CREATE TABLE IF NOT EXISTS field_visit_log (
 
 def create_schema(conn: sqlite3.Connection) -> None:
     conn.executescript(SCHEMA)
+    migrate_invoice_approval_columns(conn)
+
+
+def _column_exists(conn: sqlite3.Connection, table: str, column: str) -> bool:
+    return any(row["name"] == column for row in conn.execute(f"PRAGMA table_info({table})"))
+
+
+def migrate_invoice_approval_columns(conn: sqlite3.Connection) -> None:
+    columns = {
+        "incentive_approved": "INTEGER NOT NULL DEFAULT 0",
+        "approved_discount_pct": "REAL NOT NULL DEFAULT 0",
+        "approved_discount_amount": "REAL NOT NULL DEFAULT 0",
+    }
+    for column, definition in columns.items():
+        if not _column_exists(conn, "invoices", column):
+            conn.execute(f"ALTER TABLE invoices ADD COLUMN {column} {definition}")
 
 
 def drop_all_tables(conn: sqlite3.Connection) -> None:

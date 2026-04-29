@@ -15,7 +15,7 @@ from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-from config import DB_PATH, MODEL, OLLAMA_GENERATE_URL
+from config import DB_PATH, MODEL, OLLAMA_URL
 from cfo_forecast import approve_incentive, build_cfo_forecast, init_cfo_db
 from behavioral_scorecard import build_behavioral_scorecards
 from data_mapper import confirm_ingestion_preview, create_ingestion_preview, init_ingestion_db
@@ -49,6 +49,9 @@ QUEUE_RESPONSE_COLUMNS = [
     "outstanding",
     "amount_tier",
     "incentive_amount",
+    "incentive_approved",
+    "approved_discount_pct",
+    "approved_discount_amount",
     "penalty_amount",
     "net_payable",
     "financial_note",
@@ -315,6 +318,31 @@ def _get_queue_row(invoice_id: str) -> pd.Series:
     return match.iloc[0]
 
 
+def _approved_incentive_for_invoice(invoice_id: str) -> dict[str, float] | None:
+    with _get_conn() as conn:
+        row = conn.execute(
+            """
+            SELECT incentive_approved, approved_discount_pct, approved_discount_amount
+            FROM invoices
+            WHERE invoice_id = ?
+            """,
+            (invoice_id,),
+        ).fetchone()
+
+    if row is None or int(row["incentive_approved"] or 0) != 1:
+        return None
+
+    amount = float(row["approved_discount_amount"] or 0)
+    pct = float(row["approved_discount_pct"] or 0)
+    if amount <= 0 or pct <= 0:
+        return None
+
+    return {
+        "discount_pct": pct,
+        "discount_amount": amount,
+    }
+
+
 def _strategy_for_row(row: pd.Series, reminders_sent: int | None = None) -> dict[str, Any]:
     sent = reminders_sent
     if sent is None:
@@ -361,36 +389,7 @@ def _display_channel(raw: str) -> str:
 
 def _validate_automated_channel(row: pd.Series, raw_channel: str) -> dict[str, Any]:
     strategy = _strategy_for_row(row)
-    display_channel = _display_channel(raw_channel)
-
-    if strategy["escalation_required"]:
-        raise HTTPException(
-            status_code=409,
-            detail=(
-                f"{strategy['reminder_strategy']} requires escalation review at "
-                f"{strategy['escalation_threshold_days']} days."
-            ),
-        )
-
-    if strategy["reminder_limit_reached"]:
-        raise HTTPException(
-            status_code=409,
-            detail=(
-                f"Maximum of {strategy['max_reminders']} reminders reached for "
-                f"{strategy['amount_tier']} accounts."
-            ),
-        )
-
-    if display_channel not in strategy["automated_channels"]:
-        allowed = ", ".join(strategy["automated_channels"])
-        raise HTTPException(
-            status_code=422,
-            detail=(
-                f"{display_channel} is not automated for the {strategy['amount_tier']} "
-                f"strategy. Allowed automated channel(s): {allowed}."
-            ),
-        )
-
+    _parse_channel(raw_channel)
     return strategy
 
 
@@ -494,13 +493,15 @@ def approve_cfo_incentive(invoice_id: str, payload: CfoApprovalRequest) -> dict[
             detail=f"No CFO incentive proposal found for invoice '{invoice_id}'",
         )
 
-    return approve_incentive(
+    result = approve_incentive(
         invoice_id=invoice_id,
         account_name=str(proposal["account_name"]),
         discount_percent=float(proposal["discount_percent"]),
         incentive_amount=float(proposal["incentive_amount"]),
         approved_by=payload.approved_by,
     )
+    _clear_pipeline_cache()
+    return result
 
 
 @app.get("/api/tasks")
@@ -553,7 +554,8 @@ def generate_reminder(payload: ReminderRequest) -> dict[str, str]:
     try:
         message = generate_reminder_message(
             row,
-            channel=generator_channel,   # ← uses user choice
+            channel=generator_channel,
+            approved_incentive=_approved_incentive_for_invoice(str(row["invoice_id"])),
         )
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Reminder generation failed: {exc}") from exc
@@ -679,22 +681,38 @@ def ai_summary():
         payload = {
             "model": MODEL,
             "stream": False,
-            "prompt": (
-                "You are a revenue collection assistant for Apex Care Multispeciality Hospital. "
-                "Summarize in 2-3 sentences why these accounts are the highest priority in the "
-                "collection queue. Be specific about names, outstanding amounts, aging, and risk factors.\n\n"
-                f"Top queue entries:\n{json.dumps(top5, indent=2)}"
-            ),
+            "messages": [
+                {
+                    "role": "system",
+                    "content": (
+                        "You are a revenue collection assistant for Apex Care Multispeciality Hospital. "
+                        "Summarize collection priority clearly and professionally."
+                    ),
+                },
+                {
+                    "role": "user",
+                    "content": (
+                        "Summarize in 2-3 sentences why these accounts are the highest priority in the "
+                        "collection queue. Be specific about names, outstanding amounts, aging, and risk factors.\n\n"
+                        f"Top queue entries:\n{json.dumps(top5, indent=2)}"
+                    ),
+                },
+            ],
         }
         logging.info("Sending request to Ollama...")
-        response = requests.post(OLLAMA_GENERATE_URL, json=payload, timeout=60)
+        response = requests.post(
+            OLLAMA_URL,
+            json=payload,
+            headers={"content-type": "application/json"},
+            timeout=60,
+        )
         logging.info("Ollama status: %s", response.status_code)
         logging.info("Ollama response: %s", response.text[:500])
         response.raise_for_status()
-        return {"summary": response.json()["response"]}
+        return {"summary": response.json()["message"]["content"].strip()}
     except Exception as exc:
         logging.error("AI summary failed: %s", exc, exc_info=True)
-        raise HTTPException(status_code=500, detail=str(exc))
+        return {"summary": "Summary temporarily unavailable. Please try again shortly."}
 
 @app.get("/api/debug/payer-categories")
 def debug_payer_categories():
@@ -708,3 +726,4 @@ def debug_payer_categories():
 def force_refresh():
     _clear_pipeline_cache()
     return {"status": "cache cleared"}
+

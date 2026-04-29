@@ -10,6 +10,7 @@ from typing import Any
 LOW_TOUCH_LIMIT = 10_000
 HIGH_VALUE_LIMIT = 50_000
 CFO_ALERT_LIMIT = 100_000
+MESSAGE_CHANNELS = ["Email", "SMS", "WhatsApp"]
 
 
 def _is_high_risk(
@@ -56,8 +57,8 @@ def build_strategy_context(
         max_reminders = 2
         escalation_threshold_days = 90
         wait_days = 14
-        automated_channels = ["Email", "WhatsApp"]
-        allowed_channels = ["Email", "WhatsApp"]
+        automated_channels = MESSAGE_CHANNELS
+        allowed_channels = MESSAGE_CHANNELS
         step_sequence = ["Email", "WhatsApp"]
         playbook_steps = [
             "Bulk email reminder",
@@ -70,8 +71,8 @@ def build_strategy_context(
         max_reminders = 4
         escalation_threshold_days = 60
         wait_days = 10
-        automated_channels = ["Email", "WhatsApp"]
-        allowed_channels = ["Email", "WhatsApp", "Phone Call"]
+        automated_channels = MESSAGE_CHANNELS
+        allowed_channels = MESSAGE_CHANNELS
         step_sequence = ["Email", "WhatsApp", "Phone Call", "Email"]
         playbook_steps = [
             "Personalized email reminder",
@@ -86,8 +87,8 @@ def build_strategy_context(
         max_reminders = 4
         escalation_threshold_days = 45
         wait_days = 7
-        automated_channels = ["Email"]
-        allowed_channels = ["Email", "Phone Call", "Discount Offer", "Field Visit"]
+        automated_channels = MESSAGE_CHANNELS
+        allowed_channels = MESSAGE_CHANNELS
         step_sequence = ["Email", "Phone Call", "Discount Offer", "Field Visit"]
         playbook_steps = [
             "Executive email outreach",

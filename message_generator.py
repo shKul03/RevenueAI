@@ -16,7 +16,11 @@ Keep the tone professional yet understanding. Never be rude or threatening.
 Respond ONLY with the message text – no subject line, no preamble."""
 
 
-def generate_reminder_message(row: pd.Series, channel: str = "email") -> str:
+def generate_reminder_message(
+    row: pd.Series,
+    channel: str = "email",
+    approved_incentive: dict | None = None,
+) -> str:
     """
     Generates a reminder message for a single invoice row.
     channel: 'email' | 'sms' | 'whatsapp'
@@ -90,6 +94,13 @@ Generate a {channel} payment reminder with these details:
 {style_instructions.get(reminder_style, style_instructions['personalized'])}
 {channel_instructions.get(channel, channel_instructions['email'])}
 """
+    if approved_incentive:
+        user_prompt += (
+            "\nNote: A "
+            f"{approved_incentive['discount_pct']:g}% discount of "
+            f"₹{approved_incentive['discount_amount']:,.0f} has been approved for this account. "
+            "Reference this offer naturally in your message."
+        )
 
     payload = {
         "model":    MODEL,
