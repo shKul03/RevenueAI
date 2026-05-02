@@ -5,6 +5,7 @@ for each invoice in the priority queue.
 """
 
 import json
+import logging
 import requests
 import pandas as pd
 from config import OLLAMA_URL, MODEL
@@ -12,6 +13,8 @@ from config import OLLAMA_URL, MODEL
 SYSTEM_PROMPT = """You are a professional revenue collection assistant for Apex Care Multispeciality Hospital.
 Your job is to draft polite, empathetic, and firm payment reminder messages.
 Always include: the invoice amount, days overdue, any applicable incentive or penalty, and a clear call to action.
+Always format currency amounts using the ₹ symbol (e.g. ₹44,000 not INR 44,000).
+Never use "INR" as a currency prefix.
 Keep the tone professional yet understanding. Never be rude or threatening.
 Respond ONLY with the message text – no subject line, no preamble."""
 
@@ -30,6 +33,7 @@ def generate_reminder_message(
     reminder_style = str(row.get("reminder_style", "personalized"))
     strategy_name = str(row.get("reminder_strategy", "Personalized Outreach"))
     next_action = str(row.get("next_action", "Collect payment confirmation"))
+    financial_note = str(row["financial_note"]).replace("INR", "₹")
     channel_instructions = {
         "email":    "Write a formal email body (3-4 short paragraphs).",
         "sms":      """Write a concise SMS under 60 characters. Your goal is to produce messages that are:
@@ -78,7 +82,43 @@ def generate_reminder_message(
         ),
     }
 
+    reward_instruction = ""
+    if reward_context:
+        tier = str(reward_context.get("tier") or "")
+        reward_label = str(reward_context.get("reward_label") or "")
+        rebate_pct = float(reward_context.get("rebate_pct") or 0)
+        logging.info(
+            "Reward prompt context for %s: tier=%s label=%s rebate_pct=%s",
+            row["account_name"],
+            tier,
+            reward_label,
+            rebate_pct,
+        )
+        if tier == "Gold":
+            reward_instruction = """
+IMPORTANT: This payer holds Gold 'Trusted Partner' status with a 1% rebate on their account.
+Your message must:
+- Open with a warm acknowledgment of their excellent payment history
+- Mention their Trusted Partner status by name
+- Reference that a 1% rebate has been applied to their account as a gesture of appreciation
+- Maintain a collaborative, appreciative tone throughout - not a collections tone
+"""
+        elif tier == "Silver":
+            reward_instruction = """
+IMPORTANT: This payer holds Silver 'Preferred Payer' status with a 0.5% rebate on their account.
+Your message must:
+- Acknowledge their generally good payment history
+- Mention the 0.5% rebate that has been applied as recognition of their relationship
+- Use a polite, appreciative tone - softer than a standard collections message
+"""
+        elif tier == "Bronze":
+            reward_instruction = """
+NOTE: This payer is Bronze tier - eligible for a health checkup voucher reward.
+Mention this voucher as an incentive for prompt payment in your message.
+"""
+
     user_prompt = f"""
+{reward_instruction}
 Generate a {channel} payment reminder with these details:
 - Hospital: Apex Care Multispeciality
 - Payer / Account: {row['account_name']} ({row['payer_category']})
@@ -88,9 +128,10 @@ Generate a {channel} payment reminder with these details:
 - Days Overdue: {int(row['aging_days'])} days
 - Amount Tier: {row.get('amount_tier', 'Unknown')}
 - Reminder Strategy: {strategy_name}
-- Financial Note: {row['financial_note']}
+- Financial Note: {financial_note}
 - Risk Profile: {row['risk_label']}
 - Next Recommended Step: {next_action}
+- Currency Rule: Use ₹ for all currency amounts. Do not write INR anywhere.
 
 {style_instructions.get(reminder_style, style_instructions['personalized'])}
 {channel_instructions.get(channel, channel_instructions['email'])}
@@ -102,13 +143,6 @@ Generate a {channel} payment reminder with these details:
             f"₹{approved_incentive['discount_amount']:,.0f} has been approved for this account. "
             "Reference this offer naturally in your message."
         )
-    if reward_context:
-        user_prompt += (
-            "\nNote: This payer is a "
-            f"{reward_context['tier']} tier '{reward_context['reward_label']}' partner. "
-            "Acknowledge their good payment history positively in the message if appropriate."
-        )
-
     payload = {
         "model":    MODEL,
         "stream":   False,

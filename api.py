@@ -588,12 +588,14 @@ def generate_reminder(payload: ReminderRequest) -> dict[str, str]:
     selected_channel = _display_channel(user_channel)
     generator_channel = _channel_for_generator(user_channel)
     reward = get_reward_for_account(str(row["account_name"]), DB_PATH)
+    logging.info("Reward lookup for %s: %s", row["account_name"], reward)
     reward_context = (
         {
             "tier": reward["tier"],
             "reward_label": reward["reward_label"],
+            "rebate_pct": reward["rebate_pct"],
         }
-        if reward and reward.get("tier") in {"Gold", "Silver"}
+        if reward and reward.get("tier") in {"Gold", "Silver", "Bronze"}
         else None
     )
 
