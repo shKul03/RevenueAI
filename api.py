@@ -11,7 +11,7 @@ import pandas as pd
 import logging
 import json
 import requests
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
@@ -21,6 +21,7 @@ from behavioral_scorecard import build_behavioral_scorecards
 from data_mapper import confirm_ingestion_preview, create_ingestion_preview, init_ingestion_db
 from data_ingestor import load_data
 from defaulter_scoring import build_payer_profiles, enrich_current_with_risk
+from document_validator import get_rejection_patterns, store_rejection_pattern, validate_document
 from dispatch import dispatch_message, Channel
 from dso_analytics import build_dso_analytics
 from interactions import (
@@ -140,6 +141,11 @@ class CfoApprovalRequest(BaseModel):
 
 class IngestionConfirmRequest(BaseModel):
     preview_id: str
+
+
+class RejectionPatternRequest(BaseModel):
+    insurer_name: str
+    pattern: str
 
 
 _cache_lock = Lock()
@@ -438,6 +444,76 @@ def confirm_ingestion(payload: IngestionConfirmRequest) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Ingestion import failed: {exc}") from exc
+
+
+@app.post("/api/documents/validate")
+async def validate_claim_document(
+    file: UploadFile = File(...),
+    insurer_name: str | None = Form(default=None),
+) -> dict[str, Any]:
+    filename = file.filename or "uploaded-document"
+    suffix = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+    if suffix not in {"pdf", "png", "jpg", "jpeg", "tif", "tiff"}:
+        raise HTTPException(
+            status_code=422,
+            detail="Unsupported file type. Upload a PDF, PNG, JPG, JPEG, or TIFF file.",
+        )
+
+    try:
+        file_bytes = await file.read()
+        if not file_bytes:
+            return {
+                "ocr_engine": "tesseract",
+                "checks": [],
+                "verdict": "issues_found",
+                "estimated_delay_days": 0,
+                "summary": "The uploaded file was empty. Please upload a valid claim document.",
+                "insurer_name": insurer_name.strip() if insurer_name else None,
+                "insurer_specific_notes": [],
+                "error": "Empty upload",
+            }
+        return validate_document(
+            file_bytes=file_bytes,
+            filename=filename,
+            insurer_name=insurer_name,
+            db_path=DB_PATH,
+            ollama_url=OLLAMA_URL,
+            ollama_model=MODEL,
+        )
+    except Exception as exc:
+        logging.error("Document validation failed safely: %s", exc, exc_info=True)
+        return {
+            "ocr_engine": "tesseract",
+            "checks": [],
+            "verdict": "issues_found",
+            "estimated_delay_days": 0,
+            "summary": "Document validation could not be completed. Please review the claim manually before submission.",
+            "insurer_name": insurer_name.strip() if insurer_name else None,
+            "insurer_specific_notes": [],
+            "error": str(exc),
+        }
+
+
+@app.get("/api/documents/rejection-patterns/{insurer_name}")
+def get_document_rejection_patterns(insurer_name: str) -> list[dict[str, Any]]:
+    try:
+        return get_rejection_patterns(insurer_name, DB_PATH)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Pattern lookup failed: {exc}") from exc
+
+
+@app.post("/api/documents/rejection-patterns")
+def add_document_rejection_pattern(payload: RejectionPatternRequest) -> dict[str, Any]:
+    insurer_name = payload.insurer_name.strip()
+    pattern = payload.pattern.strip()
+    if not insurer_name or not pattern:
+        raise HTTPException(status_code=422, detail="insurer_name and pattern are required")
+
+    try:
+        store_rejection_pattern(insurer_name, pattern, DB_PATH)
+        return {"insurer_name": insurer_name, "pattern": pattern, "success": True}
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Pattern save failed: {exc}") from exc
 
 
 @app.get("/api/queue")

@@ -122,6 +122,16 @@ CREATE TABLE IF NOT EXISTS payer_rewards (
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_payer_rewards_account_name
 ON payer_rewards(account_name);
+
+CREATE TABLE IF NOT EXISTS insurer_rejection_patterns (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  insurer_name TEXT NOT NULL,
+  pattern TEXT NOT NULL,
+  occurrence_count INTEGER DEFAULT 1,
+  created_at TEXT,
+  last_seen_at TEXT,
+  UNIQUE(insurer_name, pattern)
+);
 """
 
 
@@ -171,6 +181,7 @@ def drop_all_tables(conn: sqlite3.Connection) -> None:
         DROP TABLE IF EXISTS field_visit_log;
         DROP TABLE IF EXISTS tasks;
         DROP TABLE IF EXISTS payer_rewards;
+        DROP TABLE IF EXISTS insurer_rejection_patterns;
         DROP TABLE IF EXISTS payer_history;
         DROP TABLE IF EXISTS invoices;
     """)
