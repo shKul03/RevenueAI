@@ -20,6 +20,7 @@ def generate_reminder_message(
     row: pd.Series,
     channel: str = "email",
     approved_incentive: dict | None = None,
+    reward_context: dict | None = None,
 ) -> str:
     """
     Generates a reminder message for a single invoice row.
@@ -100,6 +101,12 @@ Generate a {channel} payment reminder with these details:
             f"{approved_incentive['discount_pct']:g}% discount of "
             f"₹{approved_incentive['discount_amount']:,.0f} has been approved for this account. "
             "Reference this offer naturally in your message."
+        )
+    if reward_context:
+        user_prompt += (
+            "\nNote: This payer is a "
+            f"{reward_context['tier']} tier '{reward_context['reward_label']}' partner. "
+            "Acknowledge their good payment history positively in the message if appropriate."
         )
 
     payload = {

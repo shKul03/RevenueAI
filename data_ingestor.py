@@ -57,6 +57,16 @@ def _load_from_db() -> tuple[pd.DataFrame, pd.DataFrame]:
             if "approved_discount_amount" in invoice_columns
             else "0"
         )
+        reward_rebate_pct_select = (
+            "COALESCE(reward_rebate_pct, 0)"
+            if "reward_rebate_pct" in invoice_columns
+            else "0"
+        )
+        reward_tier_select = (
+            "COALESCE(reward_tier, '')"
+            if "reward_tier" in invoice_columns
+            else "''"
+        )
 
         current = pd.read_sql_query(f"""
             SELECT
@@ -73,7 +83,9 @@ def _load_from_db() -> tuple[pd.DataFrame, pd.DataFrame]:
                 payment_date,
                 {incentive_approved_select} AS incentive_approved,
                 {approved_pct_select} AS approved_discount_pct,
-                {approved_amount_select} AS approved_discount_amount
+                {approved_amount_select} AS approved_discount_amount,
+                {reward_rebate_pct_select} AS reward_rebate_pct,
+                {reward_tier_select} AS reward_tier
             FROM invoices
         """, conn)
 

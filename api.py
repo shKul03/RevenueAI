@@ -32,6 +32,7 @@ from interactions import (
     log_response_received,
 )
 from message_generator import generate_reminder_message
+from payer_rewards import calculate_payer_rewards, get_reward_for_account, get_rewards_summary
 from penalty_incentive import apply_financials
 from playbook_generator import clear_playbook_cache, generate_intervention_playbook, init_playbook_db
 from queue_prioritiser import build_priority_queue
@@ -52,6 +53,8 @@ QUEUE_RESPONSE_COLUMNS = [
     "incentive_approved",
     "approved_discount_pct",
     "approved_discount_amount",
+    "reward_rebate_pct",
+    "reward_tier",
     "penalty_amount",
     "net_payable",
     "financial_note",
@@ -232,6 +235,7 @@ def _compute_pipeline_state() -> tuple[pd.DataFrame, pd.DataFrame]:
     init_cfo_db()
     init_playbook_db()
     init_ingestion_db()
+    calculate_payer_rewards(DB_PATH)
 
     current, historical = load_data()
     profiles = _build_profiles_with_category(historical)
@@ -294,6 +298,8 @@ def _ensure_pipeline_state() -> tuple[pd.DataFrame, pd.DataFrame]:
             try:
                 queue_df, profiles_df = _compute_pipeline_state()
             except Exception as exc:
+                import traceback
+                traceback.print_exc()
                 raise HTTPException(
                     status_code=500,
                     detail=f"Pipeline error: {exc}",
@@ -440,6 +446,37 @@ def get_queue() -> list[dict[str, Any]]:
     return _records(queue_df, QUEUE_RESPONSE_COLUMNS)
 
 
+@app.get("/api/rewards")
+def get_rewards() -> list[dict[str, Any]]:
+    try:
+        calculate_payer_rewards(DB_PATH)
+        return get_rewards_summary(DB_PATH)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Rewards calculation failed: {exc}") from exc
+
+
+@app.get("/api/rewards/{account_name}")
+def get_account_reward(account_name: str) -> dict[str, Any]:
+    try:
+        reward = get_reward_for_account(account_name, DB_PATH)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Reward lookup failed: {exc}") from exc
+
+    if reward is None:
+        raise HTTPException(status_code=404, detail=f"Reward record for '{account_name}' not found")
+    return reward
+
+
+@app.post("/api/rewards/recalculate")
+def recalculate_rewards() -> list[dict[str, Any]]:
+    try:
+        calculate_payer_rewards(DB_PATH)
+        _clear_pipeline_cache()
+        return get_rewards_summary(DB_PATH)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Rewards recalculation failed: {exc}") from exc
+
+
 @app.get("/api/profiles")
 def get_profiles() -> list[dict[str, Any]]:
     _, profiles_df = _ensure_pipeline_state()
@@ -550,12 +587,22 @@ def generate_reminder(payload: ReminderRequest) -> dict[str, str]:
     _validate_automated_channel(row, user_channel)
     selected_channel = _display_channel(user_channel)
     generator_channel = _channel_for_generator(user_channel)
+    reward = get_reward_for_account(str(row["account_name"]), DB_PATH)
+    reward_context = (
+        {
+            "tier": reward["tier"],
+            "reward_label": reward["reward_label"],
+        }
+        if reward and reward.get("tier") in {"Gold", "Silver"}
+        else None
+    )
 
     try:
         message = generate_reminder_message(
             row,
             channel=generator_channel,
             approved_incentive=_approved_incentive_for_invoice(str(row["invoice_id"])),
+            reward_context=reward_context,
         )
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Reminder generation failed: {exc}") from exc
@@ -726,4 +773,3 @@ def debug_payer_categories():
 def force_refresh():
     _clear_pipeline_cache()
     return {"status": "cache cleared"}
-

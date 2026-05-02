@@ -104,12 +104,31 @@ CREATE TABLE IF NOT EXISTS field_visit_log (
     follow_up_action     TEXT DEFAULT '',
     FOREIGN KEY (task_id) REFERENCES tasks(task_id)
 );
+
+-- Prompt Payer Rewards Program
+CREATE TABLE IF NOT EXISTS payer_rewards (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  account_name TEXT NOT NULL,
+  total_invoices INTEGER DEFAULT 0,
+  on_time_payments INTEGER DEFAULT 0,
+  early_payments INTEGER DEFAULT 0,
+  on_time_rate REAL DEFAULT 0.0,
+  tier TEXT DEFAULT 'None',
+  rebate_pct REAL DEFAULT 0.0,
+  reward_label TEXT DEFAULT '',
+  tier_updated_at TEXT,
+  at_risk_of_downgrade INTEGER DEFAULT 0
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_payer_rewards_account_name
+ON payer_rewards(account_name);
 """
 
 
 def create_schema(conn: sqlite3.Connection) -> None:
     conn.executescript(SCHEMA)
     migrate_invoice_approval_columns(conn)
+    migrate_invoice_reward_columns(conn)
 
 
 def _column_exists(conn: sqlite3.Connection, table: str, column: str) -> bool:
@@ -127,10 +146,31 @@ def migrate_invoice_approval_columns(conn: sqlite3.Connection) -> None:
             conn.execute(f"ALTER TABLE invoices ADD COLUMN {column} {definition}")
 
 
+def _safe_add_column(conn: sqlite3.Connection, table: str, column: str, definition: str) -> None:
+    try:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column} {definition}")
+    except sqlite3.OperationalError:
+        if not _column_exists(conn, table, column):
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+
+
+def migrate_invoice_reward_columns(conn: sqlite3.Connection) -> None:
+    columns = {
+        "reward_rebate_pct": "REAL DEFAULT 0.0",
+        "reward_tier": "TEXT DEFAULT ''",
+    }
+    for column, definition in columns.items():
+        try:
+            _safe_add_column(conn, "invoices", column, definition)
+        except Exception as exc:
+            print(f"  Skipped reward migration for {column}: {exc}")
+
+
 def drop_all_tables(conn: sqlite3.Connection) -> None:
     conn.executescript("""
         DROP TABLE IF EXISTS field_visit_log;
         DROP TABLE IF EXISTS tasks;
+        DROP TABLE IF EXISTS payer_rewards;
         DROP TABLE IF EXISTS payer_history;
         DROP TABLE IF EXISTS invoices;
     """)
