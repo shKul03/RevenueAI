@@ -429,7 +429,12 @@ def _incentive_proposals(predictions: list[dict[str, Any]]) -> list[dict[str, An
         else:
             discount_percent = 2.0
 
-        incentive_amount = round(outstanding * (discount_percent / 100), 2)
+        discount_cost = round(outstanding * (discount_percent / 100), 2)
+        expected_recovery_no_incentive = round(outstanding * probability, 2)
+        boosted_probability = min(probability + 0.20, 0.95)
+        expected_recovery_with_incentive = round((outstanding - discount_cost) * boosted_probability, 2)
+        roi_delta = round(expected_recovery_with_incentive - expected_recovery_no_incentive, 2)
+        write_off_risk_amount = round(outstanding * (1 - probability), 2)
         approval = approvals.get(item["invoice_id"])
 
         proposals.append({
@@ -438,7 +443,17 @@ def _incentive_proposals(predictions: list[dict[str, Any]]) -> list[dict[str, An
             "outstanding": round(outstanding, 2),
             "payment_probability": round(probability, 2),
             "discount_percent": discount_percent,
-            "incentive_amount": incentive_amount,
+            "incentive_amount": discount_cost,
+            "discount_cost": discount_cost,
+            "expected_recovery_no_incentive": expected_recovery_no_incentive,
+            "expected_recovery_with_incentive": expected_recovery_with_incentive,
+            "roi_recommendation": (
+                "Offer discount"
+                if roi_delta > 0
+                else "Hold — recovery likely without incentive"
+            ),
+            "write_off_risk_amount": write_off_risk_amount,
+            "roi_delta": roi_delta,
             "status": approval["status"] if approval else "Pending Approval",
             "approved_by": approval["approved_by"] if approval else None,
             "approved_at": approval["approved_at"] if approval else None,
